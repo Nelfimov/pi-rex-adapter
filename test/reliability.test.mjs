@@ -56,10 +56,11 @@ function overlays(h, scripts, screens = []) {
 }
 
 test('unused session has no task directory, watcher, timer-driven UI or direct tools outside Rex', async t => {
-  const previous = [process.env.REX_SESSION, process.env.REX_BLOCK];
-  delete process.env.REX_SESSION; delete process.env.REX_BLOCK;
+  const keys = ['REX_SESSION', 'REX_BLOCK', 'TERN_PANE', 'TERM_PROGRAM'];
+  const previous = keys.map(key => process.env[key]);
+  for (const key of keys) delete process.env[key];
   t.after(() => {
-    for (const [i, key] of ['REX_SESSION', 'REX_BLOCK'].entries()) if (previous[i] !== undefined) process.env[key] = previous[i];
+    for (const [i, key] of keys.entries()) if (previous[i] !== undefined) process.env[key] = previous[i];
   });
   const before = process.getActiveResourcesInfo().filter(x => x === 'FSEventWrap').length;
   const h = await fixture(t);
@@ -89,7 +90,10 @@ test('Rex exposes only subagent, bg_run and rex_finish directly with prompt guid
 test('explicit close of a forked BTW deletes session.jsonl while retaining result and run records', async t => {
   inRex(t);
   const h = await fixture(t, { control: async () => '' });
-  const branch = [{ id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Context' } }];
+  const branch = [
+    { id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Context' } },
+    { id: 'a1', parentId: 'u1', type: 'message', message: { role: 'assistant', content: 'Reply' } },
+  ];
   const run = await prepareRun(h.root, { kind: 'btw', name: 'side', task: 'q', block: 'b-btw', rexSession: 'rex', cwd: h.dir }, '', { branch });
   await atomicJson(join(run.dir, 'activity.json'), { task: 'completed', process: 'idle' });
   await atomicJson(join(run.dir, 'result.json'), { text: 'Answer', status: 'completed' });

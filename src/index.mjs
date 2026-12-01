@@ -2,8 +2,9 @@ import { watch } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Rex, rexExecutable, atomicJson, readJson, listRuns, prepareRun,
+import { Rex, rexExecutable, piExecutable, detectHost, atomicJson, readJson, listRuns, prepareRun,
   contextSnapshot, cleanupForkSession, tailFile, runStatus, runStates } from './core.mjs';
+import { Tern, ternExecutable } from './tern.mjs';
 
 import { withLayoutLock, existingBtw, choosePlacement } from './layout.mjs';
 import { registerChild } from './child.mjs';
@@ -40,9 +41,15 @@ export default function adapter(pi, dependencies = {}) {
   const active = new Set();
   const toolDefinitions = new Map();
   let controlsDirect = false;
-  let rexClient;
+  const clients = new Map();
   let lifecycle, lifecycleStarting;
-  const rex = () => dependencies.rex ? Promise.resolve(dependencies.rex) : Promise.resolve(rexClient ??= new Rex(() => rexExecutable()));
+  const rex = (backend = detectHost()?.backend || 'rex') => {
+    if (dependencies.rex) return Promise.resolve(dependencies.rex);
+    if (!clients.has(backend)) {
+      clients.set(backend, backend === 'tern' ? new Tern(() => ternExecutable()) : new Rex(() => rexExecutable()));
+    }
+    return Promise.resolve(clients.get(backend));
+  };
   const seen = ctx => new Set(ctx.sessionManager.getEntries()
     .filter(e => e.type === 'custom_message' && e.customType === 'rex_result')
     .flatMap(e => e.details?.receipts || [e.details?.receipt]));
@@ -52,7 +59,7 @@ export default function adapter(pi, dependencies = {}) {
     if (lifecycle) { lifecycle.update(direct); return; }
     if (!direct.length || lifecycleStarting) return;
     const epoch = generation, signal = lifetime.signal, runRoot = root;
-    const start = rex().then(client => {
+    const start = rex(detectHost()?.backend || direct[0].backend || 'rex').then(client => {
       if (epoch !== generation || signal.aborted) return;
       lifecycle = observeLifecycles({ client, root: runRoot, signal,
         onChange: () => { if (epoch === generation) void reconcile(); },
@@ -116,7 +123,7 @@ export default function adapter(pi, dependencies = {}) {
     if (direct === controlsDirect) return;
     controlsDirect = direct;
     for (const [name, definition] of toolDefinitions) {
-      if (['subagent', 'btw', 'bg_run'].includes(name) || name === 'rex_finish' && process.env.REX_SESSION && process.env.REX_BLOCK) continue;
+      if (['subagent', 'btw', 'bg_run'].includes(name) || name === 'rex_finish' && Boolean(detectHost())) continue;
       pi.registerTool({ ...definition, exposure: direct ? 'direct' : 'deferred' });
     }
   }
@@ -303,18 +310,22 @@ export default function adapter(pi, dependencies = {}) {
   }
   async function launchUnlocked(kind, params, ctx, signal) {
     if (!root || ctx.sessionManager.getSessionId() !== current?.sessionManager.getSessionId()) throw new Error('Session is not ready');
-    if (!process.env.REX_SESSION || !process.env.REX_BLOCK) throw new Error('Start Pi inside Rex (REX_SESSION and REX_BLOCK are required).');
+    const host = detectHost();
+    if (!host) throw new Error('Start Pi inside Rex (REX_SESSION and REX_BLOCK) or Tern (TERN_PANE).');
     const task = params.task?.trim();
     const name = params.name?.trim() || fit(task?.split('\n')[0] || kind, 48);
     const launchRoot = root, epoch = generation;
     if (active.has(name)) throw new Error(`Launch already in progress: ${name}`);
     active.add(name);
     try {
-      const client = await rex();
+      const client = await rex(host.backend);
+      const parent = host.session
+        ? { session: host.session, block: host.block }
+        : await client.parentContext(process.env, signal);
       if (kind === 'btw') {
         if (params.fresh && !task) throw new Error('Task must not be empty; use /btw --new <question> to start a fresh side conversation.');
         const reused = await existingBtw(launchRoot, client, { task, signal, fresh: params.fresh,
-          rexSession: process.env.REX_SESSION, model: params.model,
+          rexSession: parent.session, model: params.model,
           cwd: params.cwd ? resolve(ctx.cwd, params.cwd) : undefined });
         if (reused) { if (epoch === generation) { tracked.set(reused.id, reused.artifacts); monitor(); void reconcile(); } return reused; }
       }
@@ -323,8 +334,8 @@ export default function adapter(pi, dependencies = {}) {
       const options = {
         owner: ctx.sessionManager.getSessionId(), kind, name, task, cwd: resolve(ctx.cwd, params.cwd || '.'),
         runtime: kind === 'shell' ? 'shell-runner' : 'direct-pi',
-        rexSession: process.env.REX_SESSION, anchor: process.env.REX_BLOCK,
-        piBin: process.env.PI_REX_PI_BIN || process.argv[1] || 'pi',
+        backend: host.backend, rexSession: parent.session, anchor: parent.block,
+        ...(kind === 'shell' ? {} : { piBin: await piExecutable() }),
         path: process.env.PATH,
         model: params.model || btwConfig?.model || (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
         thinking: params.thinking || btwConfig?.thinking || pi.getThinkingLevel(),
@@ -385,7 +396,7 @@ export default function adapter(pi, dependencies = {}) {
       const run = await owned(id);
       if (action === 'interrupt' && run.kind === 'shell') throw new Error('Use close/bg_kill to stop a shell task; Escape only interrupts Pi turns.');
       signal.throwIfAborted();
-      await (await rex()).control(run, action, signal);
+      await (await rex(run.backend)).control(run, action, signal);
       const states = await taskStates(run);
       return { id: run.id, action, status: states.taskState, ...states };
     }
@@ -416,7 +427,7 @@ export default function adapter(pi, dependencies = {}) {
         }
       }
       signal.throwIfAborted();
-      await (await rex()).control(run, 'close', signal);
+      await (await rex(run.backend)).control(run, 'close', signal);
       run.completedBeforeClose = Boolean(exitBeforeClose);
       const idle = activity?.process === 'idle';
       if (!exitBeforeClose && !idle) run.status = 'cancelled';
@@ -447,7 +458,7 @@ export default function adapter(pi, dependencies = {}) {
       let locationError;
       let window = r.window;
       if (!r.closed && r.block) {
-        try { window = (await (await rex()).inspect(r, signal)).window; states.blockState = 'open'; }
+        try { window = (await (await rex(r.backend)).inspect(r, signal)).window; states.blockState = 'open'; }
         catch (error) { locationError = error.message; }
       }
       // Inspection can race with a successful close. Never let its older open
@@ -602,7 +613,7 @@ export default function adapter(pi, dependencies = {}) {
     } });
   }
   function tool(name, description, parameters, handler, guidance) {
-    const direct = Boolean(process.env.REX_SESSION && process.env.REX_BLOCK) && ['subagent', 'bg_run', 'rex_finish'].includes(name);
+    const direct = Boolean(detectHost()) && ['subagent', 'bg_run', 'rex_finish'].includes(name);
     const definition = {
       name, label: name, description, parameters, exposure: direct ? 'direct' : 'deferred',
       ...(direct && guidance?.promptSnippet ? { promptSnippet: guidance.promptSnippet } : {}),

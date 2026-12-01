@@ -1,6 +1,6 @@
 {
   "name": "pi-rex-adapter",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "Parallel Pi agents, side conversations, and background jobs in Rex — with automatic result delivery and a compact task overview.",
   "type": "module",
   "engines": {
@@ -10,6 +10,7 @@
   "keywords": [
     "pi-package",
     "rex",
+    "tern",
     "pi",
     "agents"
   ],
@@ -27,7 +28,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check src/index.mjs && node --check src/core.mjs && node --check src/lifecycle.mjs && node --check src/runner.mjs && node --check src/shell-display.mjs && node --check src/layout.mjs && node --check src/child.mjs && node --check src/overview.mjs && node --check src/dialog.mjs && node --check src/config.mjs && node --check src/i18n.mjs",
+    "check": "node --check src/index.mjs && node --check src/core.mjs && node --check src/tern.mjs && node --check src/lifecycle.mjs && node --check src/runner.mjs && node --check src/shell-display.mjs && node --check src/layout.mjs && node --check src/child.mjs && node --check src/overview.mjs && node --check src/dialog.mjs && node --check src/config.mjs && node --check src/i18n.mjs",
     "prepublishOnly": "npm run check && npm test"
   },
   "repository": {

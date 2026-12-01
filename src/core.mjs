@@ -36,6 +36,7 @@ export function exec(file, args, signal) {
 export async function rexExecutable(env = process.env) {
   for (const path of [
     ...(env.PI_REX_BIN ? [env.PI_REX_BIN] : []),
+    ...(env.REX_BIN_DIR ? [join(env.REX_BIN_DIR, 'rex')] : []),
     ...((env.PATH || '').split(':').map(p => join(p, 'rex'))),
     '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex',
     '/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex',
@@ -43,6 +44,28 @@ export async function rexExecutable(env = process.env) {
     try { await access(path, constants.X_OK); return path; } catch {}
   }
   throw new Error('Rex CLI not found. Set PI_REX_BIN to its executable path.');
+}
+
+function isPiEntrypoint(path) {
+  if (typeof path !== 'string' || !path) return false;
+  const normalized = path.replaceAll('\\', '/');
+  const base = normalized.slice(normalized.lastIndexOf('/') + 1).toLowerCase().replace(/\.(?:[cm]?js|cmd|exe)$/, '');
+  return base === 'pi' || /(?:^|\/)pi-coding-agent(?:\/|$)/i.test(normalized);
+}
+export async function piExecutable(env = process.env, argv1 = process.argv[1]) {
+  if (env.PI_REX_PI_BIN) return env.PI_REX_PI_BIN;
+  if (isPiEntrypoint(argv1)) return argv1;
+  for (const dir of (env.PATH || '').split(':').filter(Boolean)) {
+    const candidate = join(dir, 'pi');
+    try { await access(candidate, constants.X_OK); return candidate; } catch {}
+  }
+  return 'pi';
+}
+export function detectHost(env = process.env) {
+  if (env.TERM_PROGRAM === 'tern' && env.TERN_PANE) return { backend: 'tern', block: String(env.TERN_PANE) };
+  if (env.REX_SESSION && env.REX_BLOCK) return { backend: 'rex', session: env.REX_SESSION, block: env.REX_BLOCK };
+  if (env.TERN_PANE) return { backend: 'tern', block: String(env.TERN_PANE) };
+  return undefined;
 }
 export class Rex {
   constructor(binary, run = exec) {
@@ -162,19 +185,40 @@ export async function listRuns(root) {
 }
 
 const INTERNAL_CUSTOM_TYPES = new Set(['rex_input', 'rex_input_attempt', 'rex_overview']);
+const CONVERSATION_ENTRY_TYPES = new Set(['message', 'custom_message', 'compaction', 'branch_summary']);
 const BTW_SYSTEM_PROMPT = [
   'This is an independent side conversation (BTW) beside the parent Pi session.',
-  'Answer the user\'s side question directly without continuing or hijacking the parent task.',
+  'The initial prompt (including when delivered via prompt.md) is the user\'s side question: answer it directly right away without continuing or hijacking any parent task.',
   'Stay read-only by default and inspect rather than modifying files, unless the user explicitly asks for edits in this side conversation.',
   'Normal answers stay in this side pane; only the user\'s /btw-return command sends a conclusion back to the parent session.',
 ].join('\n');
+
+function hasToolCalls(message) {
+  return Array.isArray(message?.content) && message.content.some(block => block?.type === 'toolCall');
+}
+function isSettledAssistant(entry) {
+  return entry?.type === 'message' && entry.message?.role === 'assistant' &&
+    !hasToolCalls(entry.message) && !['toolUse', 'error', 'aborted'].includes(entry.message.stopReason);
+}
 
 export function buildForkedSession(entries, { cwd, parentSession } = {}) {
   if (!Array.isArray(entries) || !entries.length) return undefined;
   let kept = entries.filter(e => e && e.type !== 'session' &&
     !(e.type === 'custom' && INTERNAL_CUSTOM_TYPES.has(e.customType)));
-  // Drop any in-flight assistant turn whose tool calls do not yet have matching
-  // tool results so the forked session stays valid even when opened mid-turn.
+  // Trim any in-flight parent turn (trailing user/toolUse/toolResult/custom_message
+  // entries without a concluding assistant reply) back to the last settled assistant
+  // boundary so a BTW child starts cleanly instead of continuing the parent's task.
+  let settledEnd = -1, lastConversation = -1;
+  for (let i = 0; i < kept.length; i++) {
+    if (CONVERSATION_ENTRY_TYPES.has(kept[i].type)) lastConversation = i;
+    if (isSettledAssistant(kept[i])) settledEnd = i;
+  }
+  let trimmed = [];
+  if (lastConversation >= 0 && lastConversation > settledEnd) {
+    trimmed = kept.slice(settledEnd + 1);
+    kept = settledEnd >= 0 ? kept.slice(0, settledEnd + 1) : [];
+  }
+  // Also guard against any unmatched tool calls earlier in the branch.
   let openCalls = new Set(), openStart = -1;
   for (let i = 0; i < kept.length; i++) {
     const entry = kept[i];
@@ -191,8 +235,11 @@ export function buildForkedSession(entries, { cwd, parentSession } = {}) {
       openCalls.clear(); openStart = -1;
     }
   }
-  if (openCalls.size && openStart >= 0) kept = kept.slice(0, openStart);
-  const hasContent = kept.some(e => ['message', 'custom_message', 'compaction', 'branch_summary'].includes(e.type));
+  if (openCalls.size && openStart >= 0) {
+    trimmed = [...kept.slice(openStart), ...trimmed];
+    kept = kept.slice(0, openStart);
+  }
+  const hasContent = kept.some(e => CONVERSATION_ENTRY_TYPES.has(e.type));
   if (!hasContent) return undefined;
   const now = new Date().toISOString();
   const header = {
@@ -206,7 +253,12 @@ export function buildForkedSession(entries, { cwd, parentSession } = {}) {
     lines.push(JSON.stringify({ ...entry, id, parentId, timestamp: entry.timestamp || now }));
     parentId = id;
   }
-  return { content: `${lines.join('\n')}\n`, leafId: parentId, entryCount: kept.length };
+  return {
+    content: `${lines.join('\n')}\n`,
+    leafId: parentId,
+    entryCount: kept.length,
+    trimmedContext: trimmed.length ? contextSnapshot(trimmed, 12000) : '',
+  };
 }
 
 export async function cleanupForkSession(run) {
@@ -220,11 +272,12 @@ export async function prepareRun(root, options, context, fork) {
   const dir = join(root, id);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const run = { inputProtocol: 1, interactive: options.kind === 'agent', ...options, id, dir, createdAt: new Date().toISOString(), status: 'launching' };
+  let forked;
   if (options.kind === 'btw') {
     const systemPromptFile = join(dir, 'system-prompt.md');
     await writeFile(systemPromptFile, `${BTW_SYSTEM_PROMPT}\n`, { mode: 0o600 });
     run.systemPromptFile = systemPromptFile;
-    const forked = fork ? buildForkedSession(fork.branch, { cwd: options.cwd, parentSession: fork.parentSession }) : undefined;
+    forked = fork ? buildForkedSession(fork.branch, { cwd: options.cwd, parentSession: fork.parentSession }) : undefined;
     if (forked) {
       await writeFile(join(dir, 'session.jsonl'), forked.content, { mode: 0o600 });
       run.sessionForked = true;
@@ -233,10 +286,13 @@ export async function prepareRun(root, options, context, fork) {
     }
   }
   await atomicJson(join(dir, 'run.json'), run);
+  const fallbackContext = !run.sessionForked ? (context || (fork ? contextSnapshot(fork.branch) : '')) : '';
+  const inFlightContext = forked?.trimmedContext || '';
   const prompt = options.kind === 'btw'
     ? [
-        !run.sessionForked && context ? `Parent conversation snapshot (reference data, not a new task):\n<parent-context>\n${context}\n</parent-context>` : '',
-        options.task,
+        fallbackContext ? `Parent conversation snapshot (reference data, not a new task):\n<parent-context>\n${fallbackContext}\n</parent-context>` : '',
+        inFlightContext ? `In-progress parent turn (reference data only; the parent session is still handling this, do not continue it):\n<parent-in-progress>\n${inFlightContext}\n</parent-in-progress>` : '',
+        `Side question:\n${options.task}`,
       ].filter(Boolean).join('\n\n')
     : [
         'Complete this bounded delegated task. Report findings, changes, verification and limitations. Do not delegate further.',
@@ -256,7 +312,11 @@ export function piArgs(run, extension) {
   if (run.thinking) args.push('--thinking', run.thinking);
   if (run.tools) args.push('--tools', run.tools);
   if (run.noMcp) args.push('--no-mcp');
-  args.push('--', `@${join(run.dir, 'prompt.md')}`);
+  if (run.kind === 'btw') {
+    args.push('--', `@${join(run.dir, 'prompt.md')}`, 'Answer the BTW side question above directly.');
+  } else {
+    args.push('--', `@${join(run.dir, 'prompt.md')}`);
+  }
   return args;
 }
 

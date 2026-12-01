@@ -310,7 +310,10 @@ test('/btw --new closes existing idle BTW, cleans up its fork, preserves complet
     if (prev[1] === undefined) delete process.env.REX_BLOCK; else process.env.REX_BLOCK = prev[1];
   });
   const events = {}, commands = {}, tools = {}, errors = [];
-  const branch = [{ id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Turn 1' } }];
+  const branch = [
+    { id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Turn 1' } },
+    { id: 'a0', parentId: 'u1', type: 'message', message: { role: 'assistant', content: 'Turn 1 reply' } },
+  ];
   const ctx = {
     cwd: root, hasUI: false, isIdle: () => true,
     sessionManager: { getSessionDir: () => root, getSessionId: () => 'owner', getEntries: () => [], getBranch: () => branch },
@@ -331,7 +334,10 @@ test('/btw --new closes existing idle BTW, cleans up its fork, preserves complet
   await commands.btw.handler('--new', ctx);
   assert.equal(client.blocks.has(first.block), true);
   // --new with a question replaces it with a fresh fork and cleans the old session.jsonl.
-  branch.push({ id: 'a1', parentId: 'u1', type: 'message', message: { role: 'assistant', content: 'Turn 1 answer' } });
+  branch.push(
+    { id: 'u2', parentId: 'a0', type: 'message', message: { role: 'user', content: 'Turn 2' } },
+    { id: 'a1', parentId: 'u2', type: 'message', message: { role: 'assistant', content: 'Turn 2 answer' } },
+  );
   await commands.btw.handler('--new second question', ctx);
   assert.equal(client.blocks.has(first.block), false);
   const firstAfter = await readJson(join(first.dir, 'run.json'));

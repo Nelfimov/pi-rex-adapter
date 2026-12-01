@@ -182,7 +182,10 @@ test('btw config merges global and project fields, validates bad values, and app
   await settings(dir, { btw: { tools: 'read,bash', thinking: 'low', mcp: false } });
   let opened;
   const h = harness(dir, t);
-  const parentEntries = [{ id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Parent turn' } }];
+  const parentEntries = [
+    { id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Parent turn' } },
+    { id: 'a1', parentId: 'u1', type: 'message', message: { role: 'assistant', content: 'Parent answer' } },
+  ];
   h.ctx.sessionManager.getBranch = () => parentEntries;
   h.ctx.sessionManager.getSessionFile = () => join(dir, 'parent.jsonl');
   const origOpen = h.tools.btw;

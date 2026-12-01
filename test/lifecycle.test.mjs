@@ -61,7 +61,10 @@ test('direct Pi uses exec-style env, literal paths and Pi flags; shell retains r
 });
 
 test('forked BTW session.jsonl is deleted automatically when Rex reports exit or block close', async t => {
-  const branch = [{ id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'hi' } }];
+  const branch = [
+    { id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'hi' } },
+    { id: 'a1', parentId: 'u1', type: 'message', message: { role: 'assistant', content: 'hello' } },
+  ];
   for (const mode of ['exit', 'closed']) {
     const root = await mkdtemp(join(tmpdir(), 'rex-btw-clean-'));
     t.after(() => rm(root, { recursive: true, force: true }));

@@ -13,11 +13,13 @@
 
 保留 Pi 原生交互，尊重用户调整过的布局。没有待监控任务时不常驻监听；配置只有界面语言和每 tab 的 pane 上限。
 
-目标环境是 **Pi 1.4+、Node 22.19+**，Rex CLI 需要支持 `window new/split --json --shell=none --focus=false` 、`block inspect --json`、`block call … process`（包含 `last_exit`）和 `events -s … --json`（终端退出与 block 关闭事件）。
+目标环境是 **Pi 1.4+、Node 22.19+**，支持 **Rex** 或 **Tern** 终端：
+- **Rex**：需要支持 `window new/split --json --shell=none --focus=false`、`block inspect --json`、`block call … process`（包含 `last_exit`）和 `events -s … --json`。
+- **Tern**：需要支持 `new tab`/`split --cwd --keep-open --json`、`rename`、`inspect --json`、`events --filter`、`focus`、`send` 和 `close`。
 
 ## 安装
 
-在 Rex 终端中执行：
+在 Rex 或 Tern 终端中执行：
 
 ```sh
 pi install npm:pi-rex-adapter
@@ -32,7 +34,7 @@ pi -e git:github.com/xiangsam/pi-rex-adapter
 
 也可以从 GitHub 安装：`pi install git:github.com/xiangsam/pi-rex-adapter`。
 
-父进程必须在 Rex 中运行，依赖 `REX_SESSION` 和 `REX_BLOCK` 定位，始终使用父 block 而不是界面当前焦点。每次调用都会重新查找可执行文件：`PI_REX_BIN` 优先，该路径不可执行时再查 `PATH`，最后探测 macOS 的 Rex/Rex Beta 应用。子进程默认使用当前 Pi 的入口，`PI_REX_PI_BIN` 可覆盖。运行环境为同一台机器、同一文件系统；不支持远程 Rex host。
+父进程必须在 Rex 或 Tern 中运行，按 `REX_SESSION`+`REX_BLOCK`（Rex）或 `TERN_PANE`（Tern）自动识别宿主终端，始终定位父窗格而不是界面当前焦点。每次调用都会重新查找可执行文件：Rex 依次检查 `PI_REX_BIN`、`REX_BIN_DIR`、`PATH` 与 macOS 应用路径；Tern 依次检查 `PI_TERN_BIN`、`TERN_EXE`、`PATH`、`~/.local/bin/tern` 与 `Tern.app`。子进程默认使用当前 Pi 的入口，`PI_REX_PI_BIN` 可覆盖。运行环境为同一台机器、同一文件系统；不支持远程 host。
 
 ## 配置
 

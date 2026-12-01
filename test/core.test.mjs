@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, mkdir, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, readFile, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { Rex, rexExecutable, prepareRun, readJson, atomicJson, piArgs, contextSnapshot, buildForkedSession, cleanupForkSession, tailFile, runStatus } from '../src/core.mjs';
+import { Rex, rexExecutable, piExecutable, prepareRun, readJson, atomicJson, piArgs, contextSnapshot, buildForkedSession, cleanupForkSession, tailFile, runStatus } from '../src/core.mjs';
 import adapter from '../src/index.mjs';
 
 async function temporary(t) {
@@ -76,7 +76,9 @@ test('fresh child session, literal prompt file and explicit extension; BTW uses 
   assert.ok(!args.includes('--tools'));
   assert.ok(!args.includes('--no-mcp'));
   assert.ok(!args.includes('--print'));
-  assert.equal(args.at(-2), '--');
+  assert.equal(args.at(-3), '--');
+  assert.equal(args.at(-2), `@${join(run.dir, 'prompt.md')}`);
+  assert.match(args.at(-1), /side question/i);
   assert.equal((await readJson(join(run.dir, 'run.json'))).id, run.id);
   assert.match(await readFile(join(run.dir, 'prompt.md'), 'utf8'), /`touch BAD`/);
   assert.match(await readFile(join(run.dir, 'system-prompt.md'), 'utf8'), /\/btw-return/);
@@ -100,7 +102,7 @@ test('BTW native branch fork writes v3 JSONL, trims incomplete trailing tool cal
   assert.equal(run.sessionForked, true);
   assert.equal(run.forkedLeafId, 'a2');
   assert.equal(run.forkedEntryCount, 4);
-  assert.equal(await readFile(join(run.dir, 'prompt.md'), 'utf8'), 'Why use foo?');
+  assert.equal(await readFile(join(run.dir, 'prompt.md'), 'utf8'), 'Side question:\nWhy use foo?');
   const lines = (await readFile(join(run.dir, 'session.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.equal(lines[0].type, 'session');
   assert.equal(lines[0].version, 3);
@@ -109,6 +111,58 @@ test('BTW native branch fork writes v3 JSONL, trims incomplete trailing tool cal
   assert.equal(buildForkedSession([{ id: 'x', type: 'custom', customType: 'rex_overview', data: {} }]), undefined);
   assert.equal(await cleanupForkSession(run), true);
   await assert.rejects(readFile(join(run.dir, 'session.jsonl')), { code: 'ENOENT' });
+});
+test('BTW fork trims multi-step mid-turn tool loops and custom messages back to the last settled assistant reply', async t => {
+  const root = await temporary(t);
+  const branch = [
+    { id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'First task' } },
+    { id: 'a1', parentId: 'u1', type: 'message', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'First answer' }] } },
+    // Parent is mid-turn: completed tool call + rex_result custom_message + open btw toolCall.
+    { id: 'u2', parentId: 'a1', type: 'message', message: { role: 'user', content: 'Test every command' } },
+    { id: 'a2', parentId: 'u2', type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'Testing shell next, then subagent.' }, { type: 'toolCall', id: 'tc1', name: 'bash', arguments: {} }] } },
+    { id: 't1', parentId: 'a2', type: 'message', message: { role: 'toolResult', toolCallId: 'tc1', content: 'shell ok' } },
+    { id: 'cm1', parentId: 't1', type: 'custom_message', customType: 'rex_result', content: 'Rex shell done' },
+    { id: 'a3', parentId: 'cm1', type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'tc2', name: 'btw', arguments: {} }] } },
+  ];
+  const run = await prepareRun(root, { kind: 'btw', task: 'Reply side-ok', name: 'side', cwd: root }, '', { branch, parentSession: '/tmp/parent.jsonl' });
+  assert.equal(run.sessionForked, true);
+  assert.equal(run.forkedLeafId, 'a1');
+  assert.equal(run.forkedEntryCount, 2);
+  const lines = (await readFile(join(run.dir, 'session.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(lines.slice(1).map(e => e.id), ['u1', 'a1']);
+  const prompt = await readFile(join(run.dir, 'prompt.md'), 'utf8');
+  assert.match(prompt, /<parent-in-progress>/);
+  assert.match(prompt, /Test every command/);
+  assert.doesNotMatch(prompt, /Rex shell done/);
+  assert.match(prompt, /Side question:\nReply side-ok$/);
+
+  // Turn-1 mid-turn (no settled assistant reply yet) falls back to <parent-context> instead of forking an unfinished turn.
+  const turn1 = [
+    { id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Only turn in progress' } },
+    { id: 'a1', parentId: 'u1', type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: {} }] } },
+    { id: 't1', parentId: 'a1', type: 'message', message: { role: 'toolResult', toolCallId: 'tc1', content: 'data' } },
+  ];
+  const fallback = await prepareRun(root, { kind: 'btw', task: 'Quick question', name: 'turn1', cwd: root }, '', { branch: turn1 });
+  assert.equal(fallback.sessionForked, undefined);
+  const fallbackPrompt = await readFile(join(fallback.dir, 'prompt.md'), 'utf8');
+  assert.match(fallbackPrompt, /<parent-context>/);
+  assert.match(fallbackPrompt, /Only turn in progress/);
+  assert.match(fallbackPrompt, /Side question:\nQuick question$/);
+});
+test('piExecutable honors PI_REX_PI_BIN, accepts Pi entrypoints, and rejects unrelated Node scripts', async t => {
+  const dir = await temporary(t);
+  const fakePi = join(dir, 'pi');
+  await writeFile(fakePi, '#!/bin/sh\nexit 0\n');
+  await chmod(fakePi, 0o755);
+  assert.equal(await piExecutable({ PI_REX_PI_BIN: '/custom/pi', PATH: dir }, '/tmp/test.mjs'), '/custom/pi');
+  assert.equal(await piExecutable({ PATH: '' }, '/usr/local/bin/pi'), '/usr/local/bin/pi');
+  assert.equal(
+    await piExecutable({ PATH: '' }, '/opt/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'),
+    '/opt/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js',
+  );
+  assert.equal(await piExecutable({ PATH: dir }, '/tmp/pi-rex-adapter-command-test.mjs'), fakePi);
+  assert.equal(await piExecutable({ PATH: '' }, '/tmp/pi-rex-adapter-command-test.mjs'), 'pi');
+  assert.equal(await piExecutable({ PATH: dir }, undefined), fakePi);
 });
 test('real shell runner captures stdout/stderr, nonzero exit and bounded result with full log', async t => {
   const root = await temporary(t);

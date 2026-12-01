@@ -15,9 +15,12 @@ Built to stay out of the way: native Pi tools remain available, user-adjusted la
 
 ## Installation
 
-Requires **Pi 1.4+**, **Node.js 22.19+**, and Rex with support for `window new/split --json --shell=none --focus=false` `block inspect --json`, `block call … process` (including `last_exit`), and `events -s … --json` (terminal exits and block closure).
+Requires **Pi 1.4+**, **Node.js 22.19+**, and either:
 
-Run inside a Rex terminal:
+- **Rex** with `window new/split --json --shell=none --focus=false`, `block inspect --json`, `block call … process` (including `last_exit`), and `events -s … --json`, or
+- **Tern** with `new tab`/`split --cwd --keep-open --json`, `rename`, `inspect --json`, `events --filter`, `focus`, `send`, and `close`.
+
+Run inside a Rex or Tern terminal:
 
 ```sh
 pi install npm:pi-rex-adapter
@@ -36,9 +39,9 @@ Or try it for one session:
 pi -e git:github.com/xiangsam/pi-rex-adapter
 ```
 
-The parent Pi must run inside Rex. The adapter uses `REX_SESSION` and `REX_BLOCK` to target the parent block, regardless of which pane currently has focus. Each command resolves the executable again: `PI_REX_BIN` when that path is executable, otherwise `PATH`, then the standard macOS Rex and Rex Beta application locations. Child sessions use the current Pi entry point unless `PI_REX_PI_BIN` is set.
+The parent Pi must run inside Rex or Tern. The adapter auto-detects the host from `REX_SESSION`/`REX_BLOCK` (Rex) or `TERN_PANE` (Tern) and targets the parent pane regardless of focus. Each command resolves the executable again: `PI_REX_BIN` / `REX_BIN_DIR` / `PATH` / standard macOS app paths for Rex, and `PI_TERN_BIN` / `TERN_EXE` / `PATH` / `~/.local/bin/tern` / `Tern.app` for Tern. Child sessions use the current Pi entry point unless `PI_REX_PI_BIN` is set.
 
-Parent and child processes must share the same machine and filesystem. Remote Rex hosts are not supported.
+Parent and child processes must share the same machine and filesystem. Remote Rex/Tern hosts are not supported.
 
 ## Quick start
 
