@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { Rex, rexExecutable, prepareRun, readJson, atomicJson, piArgs, contextSnapshot, tailFile, runStatus } from '../src/core.mjs';
+import { Rex, rexExecutable, prepareRun, readJson, atomicJson, piArgs, contextSnapshot, buildForkedSession, cleanupForkSession, tailFile, runStatus } from '../src/core.mjs';
 import adapter from '../src/index.mjs';
 
 async function temporary(t) {
@@ -67,16 +67,48 @@ test('context only includes current supplied branch text, omits tool payloads an
   assert.match(context, /question/); assert.match(context, /answer/); assert.doesNotMatch(context, /SECRET/);
   assert.match(contextSnapshot([{ type: 'compaction', summary: '123456789' }], 3), /omitted\]\n789$/);
 });
-test('fresh child session, literal prompt file and explicit extension; BTW has limited default tools', async t => {
+test('fresh child session, literal prompt file and explicit extension; BTW uses append-system-prompt and configurable tools', async t => {
   const root = await temporary(t);
   const run = await prepareRun(root, { kind: 'btw', task: '`touch BAD`', name: 'test' }, 'context');
   const args = piArgs(run, '/extension.mjs');
-  assert.ok(args.includes('read,grep,find,ls'));
-  assert.ok(args.includes('--no-mcp'));
+  assert.ok(args.includes('--approve'));
+  assert.equal(args[args.indexOf('--append-system-prompt') + 1], join(run.dir, 'system-prompt.md'));
+  assert.ok(!args.includes('--tools'));
+  assert.ok(!args.includes('--no-mcp'));
   assert.ok(!args.includes('--print'));
   assert.equal(args.at(-2), '--');
   assert.equal((await readJson(join(run.dir, 'run.json'))).id, run.id);
   assert.match(await readFile(join(run.dir, 'prompt.md'), 'utf8'), /`touch BAD`/);
+  assert.match(await readFile(join(run.dir, 'system-prompt.md'), 'utf8'), /\/btw-return/);
+  const restricted = piArgs({ ...run, tools: 'read,grep', noMcp: true }, '/extension.mjs');
+  assert.equal(restricted[restricted.indexOf('--tools') + 1], 'read,grep');
+  assert.ok(restricted.includes('--no-mcp'));
+});
+test('BTW native branch fork writes v3 JSONL, trims incomplete trailing tool calls, and cleans up on exit', async t => {
+  const root = await temporary(t);
+  const branch = [
+    { id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Inspect foo.js' } },
+    { id: 'c1', parentId: 'u1', type: 'custom', customType: 'rex_overview', data: { enabled: true } },
+    { id: 'a1', parentId: 'c1', type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'tc1', name: 'read', arguments: {} }] } },
+    { id: 't1', parentId: 'a1', type: 'message', message: { role: 'toolResult', toolCallId: 'tc1', content: 'file body' } },
+    { id: 'a2', parentId: 't1', type: 'message', message: { role: 'assistant', content: 'Looked at foo.js' } },
+    // Simulated in-flight parent turn at the moment /btw is invoked
+    { id: 'a3', parentId: 'a2', type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'tc2', name: 'bash', arguments: {} }, { type: 'toolCall', id: 'tc3', name: 'read', arguments: {} }] } },
+    { id: 't2', parentId: 'a3', type: 'message', message: { role: 'toolResult', toolCallId: 'tc2', content: 'partial' } },
+  ];
+  const run = await prepareRun(root, { kind: 'btw', task: 'Why use foo?', name: 'side', cwd: root }, '', { branch, parentSession: '/tmp/parent.jsonl' });
+  assert.equal(run.sessionForked, true);
+  assert.equal(run.forkedLeafId, 'a2');
+  assert.equal(run.forkedEntryCount, 4);
+  assert.equal(await readFile(join(run.dir, 'prompt.md'), 'utf8'), 'Why use foo?');
+  const lines = (await readFile(join(run.dir, 'session.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(lines[0].type, 'session');
+  assert.equal(lines[0].version, 3);
+  assert.equal(lines[0].parentSession, '/tmp/parent.jsonl');
+  assert.deepEqual(lines.slice(1).map(e => [e.id, e.parentId]), [['u1', null], ['a1', 'u1'], ['t1', 'a1'], ['a2', 't1']]);
+  assert.equal(buildForkedSession([{ id: 'x', type: 'custom', customType: 'rex_overview', data: {} }]), undefined);
+  assert.equal(await cleanupForkSession(run), true);
+  await assert.rejects(readFile(join(run.dir, 'session.jsonl')), { code: 'ENOENT' });
 });
 test('real shell runner captures stdout/stderr, nonzero exit and bounded result with full log', async t => {
   const root = await temporary(t);

@@ -3,7 +3,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Rex, rexExecutable, atomicJson, readJson, listRuns, prepareRun,
-  contextSnapshot, tailFile, runStatus, runStates } from './core.mjs';
+  contextSnapshot, cleanupForkSession, tailFile, runStatus, runStates } from './core.mjs';
 
 import { withLayoutLock, existingBtw, choosePlacement } from './layout.mjs';
 import { registerChild } from './child.mjs';
@@ -34,6 +34,7 @@ export default function adapter(pi, dependencies = {}) {
   const closing = new Map();
   const pending = new Map();
   const tracked = new Map(), cleanup = new Map(), cleanupErrors = new Map();
+  const cleanedForks = new Set();
   let cleanupWorker, rescan = false, uiKey = 'empty', statusText, lifetime = new AbortController();
   const signalFor = signal => signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
   const active = new Set();
@@ -178,6 +179,10 @@ export default function adapter(pi, dependencies = {}) {
         ]);
         if (epoch !== generation) return;
         if (run.kind === 'shell' && exit && run.block && !run.closed && delivered.has(`${id}/result.json`) && !cleanup.has(id)) cleanup.set(id, 0);
+        if (run.kind === 'btw' && run.sessionForked && !run.sessionCleaned && !cleanedForks.has(id) && (run.closed || exit)) {
+          cleanedForks.add(id);
+          void cleanupForkSession(run);
+        }
         let receipts;
         if (run.kind === 'btw') receipts = files.filter(n => /^return-.*\.json$/.test(n));
         else if (run.kind === 'agent' && run.interactive) {
@@ -268,7 +273,7 @@ export default function adapter(pi, dependencies = {}) {
     lifecycle?.stop(); lifecycle = undefined; lifecycleStarting = undefined;
     clearInterval(timer); clearTimeout(debounce); clearTimeout(wakeTimer); wakeTimer = undefined; watcher?.close();
     watcher = undefined; timer = undefined; scanning = undefined; cleanupWorker = undefined;
-    current = undefined; pending.clear(); inbox.clear(); tracked.clear(); cleanup.clear(); cleanupErrors.clear();
+    current = undefined; pending.clear(); inbox.clear(); tracked.clear(); cleanup.clear(); cleanupErrors.clear(); cleanedForks.clear();
   }
   pi.on('session_shutdown', stop);
   pi.on('session_start', async (_event, ctx) => {
@@ -307,24 +312,35 @@ export default function adapter(pi, dependencies = {}) {
     try {
       const client = await rex();
       if (kind === 'btw') {
-        const reused = await existingBtw(launchRoot, client, { task, signal,
+        if (params.fresh && !task) throw new Error('Task must not be empty; use /btw --new <question> to start a fresh side conversation.');
+        const reused = await existingBtw(launchRoot, client, { task, signal, fresh: params.fresh,
           rexSession: process.env.REX_SESSION, model: params.model,
           cwd: params.cwd ? resolve(ctx.cwd, params.cwd) : undefined });
         if (reused) { if (epoch === generation) { tracked.set(reused.id, reused.artifacts); monitor(); void reconcile(); } return reused; }
       }
       if (!task) throw new Error('Task must not be empty; use /btw <question> to start a side conversation.');
+      const btwConfig = kind === 'btw' ? config.btw : undefined;
       const options = {
         owner: ctx.sessionManager.getSessionId(), kind, name, task, cwd: resolve(ctx.cwd, params.cwd || '.'),
         runtime: kind === 'shell' ? 'shell-runner' : 'direct-pi',
         rexSession: process.env.REX_SESSION, anchor: process.env.REX_BLOCK,
         piBin: process.env.PI_REX_PI_BIN || process.argv[1] || 'pi',
         path: process.env.PATH,
-        model: params.model || (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
-        thinking: pi.getThinkingLevel(), configCwd: ctx.cwd,
+        model: params.model || btwConfig?.model || (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
+        thinking: params.thinking || btwConfig?.thinking || pi.getThinkingLevel(),
+        ...(btwConfig?.tools ? { tools: btwConfig.tools } : {}),
+        ...(btwConfig?.mcp === false ? { noMcp: true } : {}),
+        configCwd: ctx.cwd,
       };
       options.layout = await choosePlacement(launchRoot, client, options, signal, config.panesPerTab);
       signal.throwIfAborted();
-      const run = await prepareRun(launchRoot, options, kind === 'shell' || params.fork === false ? '' : contextSnapshot(ctx.sessionManager.getBranch()));
+      const fork = kind === 'btw' && params.fork !== false
+        ? { branch: ctx.sessionManager.getBranch(), parentSession: ctx.sessionManager.getSessionFile?.() }
+        : undefined;
+      const context = kind === 'agent' && params.fork !== false
+        ? contextSnapshot(ctx.sessionManager.getBranch())
+        : '';
+      const run = await prepareRun(launchRoot, options, context, fork);
       let requested = false;
       try {
         signal.throwIfAborted();
@@ -379,8 +395,10 @@ export default function adapter(pi, dependencies = {}) {
       const run = await owned(id, controlRoot);
       if (run.closed) {
         const states = await taskStates(run);
-        if (run.status !== states.taskState) {
+        const cleaned = !run.sessionCleaned && await cleanupForkSession(run);
+        if (run.status !== states.taskState || cleaned) {
           run.status = states.taskState;
+          if (cleaned) run.sessionCleaned = true;
           await atomicJson(join(run.dir, 'run.json'), run);
         }
         return { id: run.id, action, status: states.taskState, ...states, closed: true };
@@ -406,6 +424,7 @@ export default function adapter(pi, dependencies = {}) {
       run.closed = true;
       const states = await taskStates(run);
       run.status = states.taskState;
+      if (await cleanupForkSession(run)) run.sessionCleaned = true;
       await atomicJson(join(run.dir, 'run.json'), run);
       // Discard stale observations collected before cancellation completed.
       if (epoch === generation) {
@@ -494,6 +513,7 @@ export default function adapter(pi, dependencies = {}) {
       else if (!exit) run.status = 'cancelled';
       run.status = (await taskStates(run)).taskState;
       run.resolvedAt = new Date().toISOString(); run.resolution = 'User confirmed the resource is absent and its process stopped.';
+      if (await cleanupForkSession(run)) run.sessionCleaned = true;
       await atomicJson(join(run.dir, 'run.json'), run);
       if (epoch === generation) {
         tracked.set(id, run.dir); cleanup.delete(id); cleanupErrors.delete(id); monitor(); void reconcile();
@@ -581,9 +601,12 @@ export default function adapter(pi, dependencies = {}) {
       } catch (error) { if (epoch === generation) await dialogs.view(ctx, ui('actionError'), error.message); }
     } });
   }
-  function tool(name, description, parameters, handler) {
-    const direct = Boolean(process.env.REX_SESSION && process.env.REX_BLOCK) && ['subagent', 'btw', 'bg_run', 'rex_finish'].includes(name);
-    const definition = { name, label: name, description, parameters, exposure: direct ? 'direct' : 'deferred',
+  function tool(name, description, parameters, handler, guidance) {
+    const direct = Boolean(process.env.REX_SESSION && process.env.REX_BLOCK) && ['subagent', 'bg_run', 'rex_finish'].includes(name);
+    const definition = {
+      name, label: name, description, parameters, exposure: direct ? 'direct' : 'deferred',
+      ...(direct && guidance?.promptSnippet ? { promptSnippet: guidance.promptSnippet } : {}),
+      ...(direct && guidance?.promptGuidelines ? { promptGuidelines: guidance.promptGuidelines } : {}),
       async execute(_id, params, signal, _update, ctx) {
         try { signal?.throwIfAborted(); return textResult(await handler(params, ctx, signal)); }
         catch (e) { return { ...textResult({ error: e.message }), isError: true }; }
@@ -591,14 +614,61 @@ export default function adapter(pi, dependencies = {}) {
     };
     toolDefinitions.set(name, definition); pi.registerTool(definition);
   }
-  command('btw', 'Open an independent side conversation in a right-hand Rex block', (task, ctx) => launch('btw', { task }, ctx));
+  command('btw', 'Open or reuse a side conversation in a right-hand Rex block (use --new to start fresh)', (args, ctx) => {
+    const trimmed = String(args || '').trim();
+    const fresh = /^--new(?:\s+|$)/.test(trimmed);
+    const task = fresh ? trimmed.replace(/^--new(?:\s+|$)/, '').trim() : trimmed;
+    return launch('btw', { task, fresh }, ctx);
+  });
   command('bg', 'Run a shell command in a background Rex block; report completion automatically', (task, ctx) => launch('shell', { task }, ctx));
   command('rex-agent', 'Delegate a task to a Pi process in a background Rex tab', (task, ctx) => launch('agent', { task }, ctx));
   const fields = { task: string, name: string, cwd: string, model: string, fork: { type: 'boolean' } };
-  tool('subagent', 'Launch a bounded task in a persistent interactive Pi terminal in a Rex tab. Result arrives automatically; do not poll. Review the handoff, then promptly call rex_finish unless another agent turn is needed; retained files remain usable for integration and testing. Use separate checkouts for parallel writers.', schema(fields, ['task']), (p, ctx, signal) => launch('agent', p, ctx, signal));
-  tool('btw', 'Reuse the parent side conversation, or create it on the right. Supply task to queue a question; omit task to focus. Only /btw-return sends conclusions back.', schema(fields), (p, ctx, signal) => launch('btw', p, ctx, signal));
-  tool('bg_run', 'Run a long shell command in a background Rex block. Use for builds/tests/servers that should not block the main task. Completion reports exit code and output automatically; do not poll.', schema({ command: string, name: string, cwd: string }, ['command']), (p, ctx, signal) => launch('shell', { ...p, task: p.command }, ctx, signal));
-  tool('rex_finish', 'Promptly close a completed agent/shell block after reviewing its handoff unless further interaction is needed. Files, results and session records remain available for parent integration/testing; do not wait for the overall parent task to end. Requires a completed task and an idle or exited process; rejects BTW and active/failed tasks.', schema({ id: string }, ['id']), (p, _ctx, signal) => control(p.id, 'finish', signal));
+  const btwFields = {
+    ...fields,
+    thinking: string,
+    fresh: { type: 'boolean', description: 'Close any existing side conversation and start a fresh fork from the current branch' },
+  };
+  tool(
+    'subagent',
+    'Launch a bounded task in a persistent interactive Pi terminal in a Rex tab. Result arrives automatically; do not poll. Review the handoff, then promptly call rex_finish unless another agent turn is needed; retained files remain usable for integration and testing. Use separate checkouts for parallel writers.',
+    schema(fields, ['task']),
+    (p, ctx, signal) => launch('agent', p, ctx, signal),
+    {
+      promptSnippet: 'Delegate a bounded task to an independent Pi agent in a Rex tab; results arrive automatically',
+      promptGuidelines: [
+        'Use subagent for parallel or isolated investigation and implementation tasks; results arrive automatically, so do not poll.',
+      ],
+    },
+  );
+  tool('btw', 'Reuse the parent side conversation, or create it on the right. Supply task to queue a question; omit task to focus; set fresh=true to replace with a fresh branch fork. Only /btw-return sends conclusions back.', schema(btwFields), (p, ctx, signal) => launch('btw', p, ctx, signal));
+  tool(
+    'bg_run',
+    'Run a shell command asynchronously in a background Rex block. Prefer bg_run over bash for builds, full test suites, downloads, training/evals, dev servers, or any command likely to take more than a few seconds or where you would otherwise set a bash timeout or use &/nohup. Completion reports exit code and output automatically; do not poll.',
+    schema({
+      command: { ...string, description: 'Shell command to run in the background Rex pane' },
+      name: { ...string, description: 'Short label for the background job' },
+      cwd: { ...string, description: 'Working directory (defaults to current cwd)' },
+    }, ['command']),
+    (p, ctx, signal) => launch('shell', { ...p, task: p.command }, ctx, signal),
+    {
+      promptSnippet: 'Run long or background shell commands in Rex (builds, tests, servers) without blocking; reports completion automatically',
+      promptGuidelines: [
+        'Use bg_run instead of bash for long-running commands (builds, full test suites, downloads, servers, or anything needing a long timeout or backgrounding); do not use bash with a long timeout, &, or nohup when bg_run applies. Results arrive automatically—do not poll.',
+      ],
+    },
+  );
+  tool(
+    'rex_finish',
+    'Promptly close a completed agent/shell block after reviewing its handoff unless further interaction is needed. Files, results and session records remain available for parent integration/testing; do not wait for the overall parent task to end. Requires a completed task and an idle or exited process; rejects BTW and active/failed tasks.',
+    schema({ id: string }, ['id']),
+    (p, _ctx, signal) => control(p.id, 'finish', signal),
+    {
+      promptSnippet: 'Close a completed subagent or shell block after reviewing its handoff',
+      promptGuidelines: [
+        'After reviewing a completed subagent handoff, promptly call rex_finish unless another turn is needed; files and records remain available afterward.',
+      ],
+    },
+  );
   tool('rex_tasks', 'Inspect owned tasks, or one task by optional id. Always returns an array. Completion is automatic; do not poll.', schema({ id: string }), status);
   tool('bg_logs', 'Read the last 16 KB of shell output for diagnosis. Returns logAvailable=false when no log exists; agent/BTW results are in rex_tasks. Do not poll for completion.', schema({ id: string }, ['id']), async p => logs(await owned(p.id)));
   tool('bg_kill', 'Stop an owned background shell task by closing its Rex block.', schema({ id: string }, ['id']), async (p, _ctx, signal) => {

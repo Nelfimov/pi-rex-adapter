@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -54,9 +54,26 @@ test('direct Pi uses exec-style env, literal paths and Pi flags; shell retains r
       assert.ok(command.includes('/tmp/pi bundle.mjs'));
       assert.ok(!command.includes('/runner.mjs'));
       assert.ok(command.includes(`${kind === 'agent' ? 'Agent' : 'BTW'} · $(touch BAD)`));
-      assert.equal(command.includes('--approve'), kind === 'agent');
-      assert.equal(command.includes('--no-mcp'), kind === 'btw');
+      assert.equal(command.includes('--approve'), true);
+      assert.equal(command.includes('--no-mcp'), false);
     }
+  }
+});
+
+test('forked BTW session.jsonl is deleted automatically when Rex reports exit or block close', async t => {
+  const branch = [{ id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'hi' } }];
+  for (const mode of ['exit', 'closed']) {
+    const root = await mkdtemp(join(tmpdir(), 'rex-btw-clean-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const run = await prepareRun(root, { kind: 'btw', runtime: 'direct-pi', name: 'side', task: 'q',
+      cwd: root, rexSession: 'session:ours', block: 'block:btw', owner: 'parent' }, '', { branch });
+    run.status = 'running';
+    await atomicJson(join(run.dir, 'run.json'), run);
+    await atomicJson(join(run.dir, 'result.json'), { text: 'Answer', status: 'completed' });
+    const saved = await recordLifecycle(run, mode === 'exit' ? { exit: { code: 0, source: 'rex', at: new Date().toISOString() } } : { closed: true });
+    assert.equal(saved.sessionCleaned, true);
+    await assert.rejects(readFile(join(run.dir, 'session.jsonl')), { code: 'ENOENT' });
+    assert.equal((await readJson(join(run.dir, 'result.json'))).text, 'Answer');
   }
 });
 

@@ -87,11 +87,41 @@ test('failed and interrupted turns remain distinguishable, and headless children
   assert.deepEqual(headless.statuses, []); assert.deepEqual(headless.widgets, []);
 });
 
-test('child session names identify their role while agent-only approval remains scoped', () => {
+test('child session names identify their role and both agent and BTW auto-approve project trust', () => {
   for (const kind of ['agent', 'btw']) {
     const args = piArgs({ kind, name: 'Review', dir: '/tmp/task' }, '/tmp/extension.mjs');
     assert.equal(args[args.indexOf('--name') + 1], `${kind === 'agent' ? 'Agent' : 'BTW'} · Review`);
-    assert.equal(args.includes('--approve'), kind === 'agent');
+    assert.equal(args.includes('--approve'), true);
     assert.equal(args.includes('--print'), false);
   }
+});
+
+test('forked BTW ignores parent prefix for startup readiness and /btw-return', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'rex-child-fork-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const parentBranch = [
+    { id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Parent question' } },
+    { id: 'a1', parentId: 'u1', type: 'message', message: { role: 'assistant', content: 'Parent answer' } },
+  ];
+  const run = await prepareRun(root, { kind: 'btw', name: 'Fork', task: 'Side question', cwd: root }, '', { branch: parentBranch });
+  assert.equal(run.sessionForked, true);
+  const entries = [...parentBranch];
+  const events = {}, commands = {}, statuses = [], notices = [];
+  const ctx = {
+    hasUI: true, cwd: root, isIdle: () => true,
+    sessionManager: { getEntries: () => entries, getBranch: () => entries },
+    ui: { setStatus: (...args) => statuses.push(args), setWidget() {}, notify: (...args) => notices.push(args) },
+  };
+  registerChild({ on: (n, f) => { events[n] = f; }, registerCommand: (n, c) => { commands[n] = c; } }, run.dir);
+  t.after(() => events.session_shutdown());
+  await events.session_start({}, ctx);
+  assert.equal(statuses.filter(([k]) => k === 'rex-child').at(-1)?.[1], 'BTW · Starting');
+  await commands['btw-return'].handler('', ctx);
+  assert.equal((await readdir(run.dir)).filter(f => f.startsWith('return-')).length, 0);
+  assert.equal(notices.at(-1)[0], 'No answer to return yet');
+  entries.push({ id: 'u2', parentId: 'a1', type: 'message', message: { role: 'user', content: 'Side question' } });
+  entries.push({ id: 'a2', parentId: 'u2', type: 'message', message: { role: 'assistant', content: 'Side answer' } });
+  await events.agent_settled({ aborted: false }, ctx);
+  await commands['btw-return'].handler('', ctx);
+  assert.equal((await readdir(run.dir)).filter(f => f.startsWith('return-')).length, 1);
 });

@@ -14,6 +14,15 @@ export function registerChild(pi, dir) {
   const ui = (key, values) => t(language, key, values);
   const accepted = new Set();
   const activity = (task, process) => atomicJson(join(dir, 'activity.json'), { task, process, at: new Date().toISOString() });
+  function ownBranch(ctx, run) {
+    const branch = ctx.sessionManager.getBranch?.() || [];
+    if (!run?.sessionForked) return branch;
+    if (run.forkedLeafId) {
+      const index = branch.findIndex(entry => entry.id === run.forkedLeafId);
+      if (index >= 0) return branch.slice(index + 1);
+    }
+    return branch.slice(run.forkedEntryCount || 0);
+  }
   function showState(state) {
     if (!context?.hasUI || !assignment) return;
     const kind = assignment.kind === 'btw' ? 'BTW' : 'Agent';
@@ -97,7 +106,6 @@ export function registerChild(pi, dir) {
   pi.on('session_start', async (_event, ctx) => {
     stop(); context = ctx; confirmInputs(ctx);
     const epoch = generation;
-    ready = (ctx.sessionManager.getBranch?.() || []).some(entry => entry.type === 'message');
     const run = await readJson(join(dir, 'run.json'));
     const settings = await loadConfig(run?.configCwd || run?.cwd || ctx.cwd);
     if (epoch !== generation) return;
@@ -106,6 +114,7 @@ export function registerChild(pi, dir) {
     const result = await readJson(join(dir, 'result.json'));
     if (epoch !== generation) return;
     lastSequence = result?.sequence || 0;
+    ready = Boolean(result) || ownBranch(ctx, run).some(entry => entry.type === 'message');
     assignment = ['agent', 'btw'].includes(run?.kind) ? run : undefined;
     showAssignment(ctx);
     showState(!ready ? 'launching' : !ctx.isIdle() ? 'running' : result?.status || 'idle');
@@ -122,7 +131,7 @@ export function registerChild(pi, dir) {
   pi.on('agent_settled', async (event, ctx) => {
     const epoch = generation;
     const run = await readJson(join(dir, 'run.json'));
-    const message = lastAssistant(ctx.sessionManager.getBranch());
+    const message = lastAssistant(ownBranch(ctx, run));
     confirmInputs(ctx);
     const result = {
       ...stamp(),
@@ -141,7 +150,7 @@ export function registerChild(pi, dir) {
       const epoch = generation;
       const run = await readJson(join(dir, 'run.json'));
       if (run?.kind !== 'btw') return ctx.ui.notify(ui('btwOnly'), 'warning');
-      const text = args.trim() || messageText(lastAssistant(ctx.sessionManager.getBranch()));
+      const text = args.trim() || messageText(lastAssistant(ownBranch(ctx, run)));
       if (!text) return ctx.ui.notify(ui('noAnswer'), 'warning');
       await atomicJson(join(dir, `return-${randomUUID()}.json`), { text, status: 'returned', ...stamp() });
       if (epoch === generation) showState('returned');

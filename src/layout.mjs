@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { atomicJson, listRuns, readJson, runStatus } from './core.mjs';
+import { atomicJson, cleanupForkSession, listRuns, readJson, runStatus } from './core.mjs';
 import { DEFAULT_CONFIG } from './config.mjs';
 
 export { withLayoutLock } from './core.mjs';
@@ -41,16 +41,24 @@ export async function existingBtw(root, client, options) {
     if (!actual) continue;
     signal?.throwIfAborted();
     run.window = actual.window;
-    if (exit && options.task) {
+    if ((exit || options.fresh) && options.task) {
+      const [activity, result] = await Promise.all(['activity', 'result'].map(name => readJson(join(run.dir, `${name}.json`))));
+      signal?.throwIfAborted();
       await client.control(run, 'close', signal);
-      run.closed = true; run.completedBeforeClose = true;
+      const idle = activity?.process === 'idle';
+      run.completedBeforeClose = Boolean(exit || idle);
+      if (idle && !exit) run.taskCompletedBeforeClose = true;
+      else if (!exit) run.status = 'cancelled';
+      run.closed = true;
+      run.status = runStatus(run, exit, result);
+      if (await cleanupForkSession(run)) run.sessionCleaned = true;
       await atomicJson(join(run.dir, 'run.json'), run);
       continue;
     }
     if (options.task) {
       if (run.inputProtocol !== 1) throw new Error('Reload this existing BTW Pi to enable question delivery, or close it and start a new BTW.');
       if ((options.cwd && options.cwd !== run.cwd) || (options.model && options.model !== run.model)) {
-        throw new Error('Existing BTW uses another cwd/model. Close it before starting a new conversation.');
+        throw new Error('Existing BTW uses another cwd/model. Close it or use /btw --new (fresh: true) to start a new conversation.');
       }
       const request = randomUUID();
       signal?.throwIfAborted();

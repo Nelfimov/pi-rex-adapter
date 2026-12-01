@@ -73,10 +73,33 @@ test('unused session has no task directory, watcher, timer-driven UI or direct t
   assert.ok(Object.values(h.tools).every(tool => tool.exposure === 'deferred' && !tool.promptGuidelines));
 });
 
-test('Rex exposes only launch and finish tools directly; low-frequency controls remain discoverable', async t => {
+test('Rex exposes only subagent, bg_run and rex_finish directly with prompt guidance; btw and controls stay deferred', async t => {
   inRex(t); const h = await fixture(t);
   assert.deepEqual(Object.values(h.tools).filter(tool => tool.exposure === 'direct').map(tool => tool.name).sort(),
-    ['bg_run', 'btw', 'rex_finish', 'subagent']);
+    ['bg_run', 'rex_finish', 'subagent']);
+  assert.equal(h.tools.btw.exposure, 'deferred');
+  for (const name of ['bg_run', 'rex_finish', 'subagent']) {
+    assert.ok(h.tools[name].promptSnippet, `${name} should define promptSnippet inside Rex`);
+    assert.ok(h.tools[name].promptGuidelines?.some(rule => rule.includes(name)), `${name} guideline should explicitly name ${name}`);
+  }
+  assert.match(h.tools.bg_run.description, /bash/i);
+  assert.match(h.tools.bg_run.promptGuidelines.join(' '), /timeout|nohup|bash/i);
+});
+
+test('explicit close of a forked BTW deletes session.jsonl while retaining result and run records', async t => {
+  inRex(t);
+  const h = await fixture(t, { control: async () => '' });
+  const branch = [{ id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Context' } }];
+  const run = await prepareRun(h.root, { kind: 'btw', name: 'side', task: 'q', block: 'b-btw', rexSession: 'rex', cwd: h.dir }, '', { branch });
+  await atomicJson(join(run.dir, 'activity.json'), { task: 'completed', process: 'idle' });
+  await atomicJson(join(run.dir, 'result.json'), { text: 'Answer', status: 'completed' });
+  await h.events.session_start({}, h.ctx);
+  const closed = await h.call('rex_control', { id: run.id, action: 'close' });
+  assert.equal(closed.isError, undefined);
+  assert.equal(closed.details.status, 'completed');
+  assert.equal((await readJson(join(run.dir, 'run.json'))).sessionCleaned, true);
+  await assert.rejects(stat(join(run.dir, 'session.jsonl')), { code: 'ENOENT' });
+  assert.equal((await readJson(join(run.dir, 'result.json'))).text, 'Answer');
 });
 
 test('without tool discovery, controls become direct only while owned tasks need attention', async t => {

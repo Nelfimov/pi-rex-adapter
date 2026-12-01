@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { atomicJson, readJson, runStatus, withLayoutLock } from './core.mjs';
+import { atomicJson, cleanupForkSession, readJson, runStatus, withLayoutLock } from './core.mjs';
 
 export const directRun = run => run.runtime === 'direct-pi' && run.block && !run.closed;
 export const missingBlock = (error, run) => error.code === 'REX_BLOCK_NOT_FOUND' &&
@@ -38,6 +38,9 @@ export async function recordLifecycle(run, observation, signal) {
     await atomicJson(join(run.dir, 'exit.json'), exit);
   }
   latest.status = runStatus(latest, exit, result);
+  if (latest.closed || exit) {
+    if (await cleanupForkSession(latest)) latest.sessionCleaned = true;
+  }
   await atomicJson(join(run.dir, 'run.json'), latest);
   return latest;
 }

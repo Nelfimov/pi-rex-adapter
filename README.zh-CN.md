@@ -36,12 +36,18 @@ pi -e git:github.com/xiangsam/pi-rex-adapter
 
 ## 配置
 
-只提供两个设置，均可省略：
+所有设置均可省略：
 
 ```json
 {
   "language": "en",
-  "panesPerTab": 2
+  "panesPerTab": 2,
+  "btw": {
+    "model": "anthropic/claude-sonnet-4-5",
+    "thinking": "low",
+    "tools": "read,grep,find,ls",
+    "mcp": false
+  }
 }
 ```
 
@@ -52,6 +58,7 @@ pi -e git:github.com/xiangsam/pi-rex-adapter
 | --- | --- | --- |
 | `language` | `"en"` | 插件界面语言，支持 `"en"` / `"zh"`。覆盖**主 agent 看板**的标题、运行状态、数量提示，以及浮层、操作提示和子会话提示。例如默认显示 `Running`，中文显示“运行中”。 |
 | `panesPerTab` | `2` | 每个 Agents / Jobs tab 容纳的本扩展 pane 上限，取正整数。`1` 表示每任务单独开 tab，`3` 表示第三个任务仍在同一 tab，第四个进入下一页。 |
+| `btw` | 继承主会话 | 可选的侧聊覆盖项：支持 `model`、`thinking`、`tools`（逗号分隔字符串或数组）与 `mcp`（布尔值）。项目级 `btw` 按字段覆盖全局配置。 |
 
 例如只想切换中文，在项目的 `.pi/rex.json` 中写 `{"language":"zh"}` 即可，pane 上限继续沿用全局值或默认值。
 
@@ -68,9 +75,9 @@ pi -e git:github.com/xiangsam/pi-rex-adapter
 /rex-tasks
 ```
 
-`/btw <问题>` 首次在父 block **右侧占 50%** 打开交互式 Pi，默认保留主线焦点；点击侧栏、单独执行 `/btw`，或在 `/rex-tasks` 中选择“聚焦到任务”进入。它有独立 session，默认继承当前分支的文本快照（最近 48,000 字符，包含摘要，不含图片、thinking 和工具输出），继承模型和 thinking level。它不是 Pi session 的完整 clone。
+`/btw <问题>` 首次在父 block **右侧占 50%** 打开交互式 Pi，默认保留主线焦点；点击侧栏、单独执行 `/btw`，或在 `/rex-tasks` 中选择“聚焦到任务”进入。它会将父会话当前分支原生分叉到任务私有目录的 `session.jsonl`（不写入常规 session 目录，不污染 `/resume` 或 `/continue`），并在分叉前自动裁掉主线尚未闭合的工具调用，确保主线正忙时也能安全打开。侧聊约束通过 `--append-system-prompt` 注入，首条用户消息保持干净。当 BTW 进程退出或 block 关闭时，分叉的 `session.jsonl` 会自动删除，只保留轻量的 `run.json` 和 `result.json` 供 `/rex-tasks` 查看历史。
 
-同一父 Pi 再次执行 `/btw <问题>` 会复用当前侧聊，保留原有历史，通过文件 inbox 将问题送入侧聊的 Pi 输入接口；忙时等它空闲后合并接收，不向终端模拟按键。只有问题实际写入侧聊的 Pi 会话后才确认接收；调用输入接口本身不算成功。Pi 的接口不返回异步确认，因此未确认的问题不会自动反复重发，避免慢认证或输入扩展造成重复提问。10 秒后仍未确认会在侧聊状态栏提示，问题继续保留；处理模型/认证/输入错误后，在侧聊执行 `/reload` 重试。单独 `/btw` 聚焦现有侧聊。已有侧聊保持创建时的上下文快照，后续问题不自动重拷贝主线历史；需要刷新背景时在问题中补充。关闭侧聊后再次提问会新建独立会话；正常退出但保留的侧聊 block 会先关闭再替换。明确指定不同的 cwd/model 时要求先关闭现有侧聊。
+同一父 Pi 再次执行 `/btw <问题>` 会复用当前侧聊，保留原有历史，通过文件 inbox 将问题送入侧聊的 Pi 输入接口；忙时等它空闲后合并接收，不向终端模拟按键。只有问题实际写入侧聊的 Pi 会话后才确认接收；调用输入接口本身不算成功。Pi 的接口不返回异步确认，因此未确认的问题不会自动反复重发，避免慢认证或输入扩展造成重复提问。10 秒后仍未确认会在侧聊状态栏提示，问题继续保留；处理模型/认证/输入错误后，在侧聊执行 `/reload` 重试。单独 `/btw` 聚焦现有侧聊；使用 `/btw --new <问题>` 可关闭旧侧聊并基于最新主线分支重新分叉。正常退出但保留的侧聊 block 也会在下次提问时先关闭并清理分叉文件后再替换。
 
 侧聊不会自动回传每轮回答。在侧聊中执行：
 
@@ -79,7 +86,7 @@ pi -e git:github.com/xiangsam/pi-rex-adapter
 /btw-return 采用方案 B，只改缓存层，其他部分暂缓
 ```
 
-不带参数时回传最后一条 assistant 回答；带参数只回传指定文字。回传后侧聊仍可继续，并可再次回传。默认仅启用 `read,grep,find,ls` 且禁用 MCP，适合讨论；这是工具选择，不是权限沙箱。不会自动合并文件。
+不带参数时回传侧聊中产生的最后一条 assistant 回答（不会误回传分叉前缀里的父会话回答）；带参数只回传指定文字。回传后侧聊仍可继续，并可再次回传。BTW 默认沿用主 Pi 的工具集与 MCP（利于复用分叉上下文的 prompt cache），并带 `--approve` 避免新目录卡在 trust folder，同时通过 `--append-system-prompt` 约束默认只读讨论、除非明确要求否则不改文件；如需收紧可在 `rex.json` 中配置 `btw.tools` 或 `btw.mcp: false`。不会自动合并文件。
 
 `/bg` 将 shell 命令放到Jobs 分组 tab 中的独立 terminal block，stdin 关闭，使用 `/bin/sh -c`，工作目录默认与父 Pi 相同。完整 stdout/stderr 写入 `output.log`，同时在 block 展示；两端均处理背压，写入失败时停止 shell 并尽量保存失败记录；结束时回传退出码、最后 16,000 字符和日志路径。长驻 server 直到退出才产生完成结果。命令结束后进程立即退出；主线会话确认持久化收到结果后（包括非零退出），扩展自动关闭它的 block，保留日志与任务记录。仅排入消息队列不算送达；父 Pi 离线时会等它恢复、接收结果后再清理。它适合启动前就决定放后台的构建、测试和服务；**此版本不接管已经运行的内置 bash，也未实现 Ctrl+B/超时自动转后台**，避免重跑正在执行的命令。
 
@@ -124,7 +131,7 @@ BTW 回传是可选操作：普通回答结束后提示“答案已就绪 · 可
 | 工具 | 参数与行为 |
 | --- | --- |
 | `subagent` | `task`，可选 `name,cwd,model,fork`；启动后台 Pi，自动回传 |
-| `btw` | 参数同上；`task` 可省略以聚焦，提供问题时复用右侧会话，手动回传 |
+| `btw` | deferred 工具；可选 `task,name,cwd,model,thinking,fork,fresh`；`task` 可省略以聚焦，`fresh:true` 重新分叉替换旧侧聊，手动回传 |
 | `bg_run` | `command`，可选 `name,cwd`；启动后台 shell，自动回传 |
 | `bg_logs` | `id`；读取 shell 日志最后 16 KB；无日志时返回 `logAvailable:false` 与说明，agent/BTW 结果通过 `rex_tasks` 查看 |
 | `bg_kill` | `id`；关闭所属 shell block |
@@ -132,7 +139,7 @@ BTW 回传是可选操作：普通回答结束后提示“答案已就绪 · 可
 | `rex_tasks` | 可选 `id` 精确查询所属任务，省略则列出全部，始终返回数组；包含任务、进程、block 状态和实际 window，检查失败显示 unverified 与原因 |
 | `rex_control` | `id,action`；`focus`、`interrupt`、`close` |
 
-在 Rex 中仅启动任务与 `rex_finish` 默认直接暴露给模型，诊断/日志/控制工具使用 Pi 的 deferred 按需发现机制；没有启用 `tool_search` 或 `codemode` 的配置，在有待处理任务时才直接暴露必要控制工具。非 Rex 且没有所属任务的会话不增加默认工具声明或系统提示规则，不修改 Pi 原生工具。
+在 Rex 中仅 `subagent`、`bg_run` 与 `rex_finish` 默认直接暴露给模型，并通过 Pi 的 `promptSnippet` / `promptGuidelines` 写入精简提示（明确引导长耗时、需长 timeout 或后台化的命令改用 `bg_run` 而非 `bash`）。`btw` 与低频诊断/日志/控制工具使用 Pi 的 deferred 按需发现机制；没有启用 `tool_search` 或 `codemode` 的配置，在有待处理任务时才直接暴露必要控制工具。非 Rex 且没有所属任务的会话不增加默认工具声明或系统提示规则，不修改 Pi 原生工具。
 
 `fork:false` 不传父上下文。`interrupt` 对 Pi 发送 Escape，仅中断当前 turn；子 agent 与 BTW 均保持交互会话。停止 shell 用 `bg_kill` 或 `close`。控制操作只接受本父 session 登记的完整任务 UUID，不接受任意 Rex block ID。
 

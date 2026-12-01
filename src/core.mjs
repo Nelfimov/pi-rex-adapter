@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { access, mkdir, readFile, rename, writeFile, readdir, open } from 'node:fs/promises';
+import { access, mkdir, readFile, rename, rm, writeFile, readdir, open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -160,30 +160,102 @@ export async function listRuns(root) {
   const runs = await Promise.all(names.filter(n => /^[0-9a-f-]{36}$/.test(n)).map(n => readJson(join(root, n, 'run.json'))));
   return runs.filter(Boolean);
 }
-export async function prepareRun(root, options, context) {
+
+const INTERNAL_CUSTOM_TYPES = new Set(['rex_input', 'rex_input_attempt', 'rex_overview']);
+const BTW_SYSTEM_PROMPT = [
+  'This is an independent side conversation (BTW) beside the parent Pi session.',
+  'Answer the user\'s side question directly without continuing or hijacking the parent task.',
+  'Stay read-only by default and inspect rather than modifying files, unless the user explicitly asks for edits in this side conversation.',
+  'Normal answers stay in this side pane; only the user\'s /btw-return command sends a conclusion back to the parent session.',
+].join('\n');
+
+export function buildForkedSession(entries, { cwd, parentSession } = {}) {
+  if (!Array.isArray(entries) || !entries.length) return undefined;
+  let kept = entries.filter(e => e && e.type !== 'session' &&
+    !(e.type === 'custom' && INTERNAL_CUSTOM_TYPES.has(e.customType)));
+  // Drop any in-flight assistant turn whose tool calls do not yet have matching
+  // tool results so the forked session stays valid even when opened mid-turn.
+  let openCalls = new Set(), openStart = -1;
+  for (let i = 0; i < kept.length; i++) {
+    const entry = kept[i];
+    if (entry.type === 'message' && entry.message?.role === 'assistant') {
+      const calls = Array.isArray(entry.message.content)
+        ? entry.message.content.filter(block => block?.type === 'toolCall' && typeof block.id === 'string').map(block => block.id)
+        : [];
+      if (calls.length) { openCalls = new Set(calls); openStart = i; }
+      else { openCalls.clear(); openStart = -1; }
+    } else if (entry.type === 'message' && entry.message?.role === 'toolResult') {
+      openCalls.delete(entry.message.toolCallId);
+      if (!openCalls.size) openStart = -1;
+    } else if ((entry.type === 'message' && entry.message?.role === 'user') || entry.type === 'compaction') {
+      openCalls.clear(); openStart = -1;
+    }
+  }
+  if (openCalls.size && openStart >= 0) kept = kept.slice(0, openStart);
+  const hasContent = kept.some(e => ['message', 'custom_message', 'compaction', 'branch_summary'].includes(e.type));
+  if (!hasContent) return undefined;
+  const now = new Date().toISOString();
+  const header = {
+    type: 'session', version: 3, id: randomUUID(), timestamp: now,
+    ...(cwd ? { cwd } : {}), ...(parentSession ? { parentSession } : {}),
+  };
+  let parentId = null;
+  const lines = [JSON.stringify(header)];
+  for (const entry of kept) {
+    const id = typeof entry.id === 'string' && entry.id ? entry.id : randomUUID();
+    lines.push(JSON.stringify({ ...entry, id, parentId, timestamp: entry.timestamp || now }));
+    parentId = id;
+  }
+  return { content: `${lines.join('\n')}\n`, leafId: parentId, entryCount: kept.length };
+}
+
+export async function cleanupForkSession(run) {
+  if (run?.kind !== 'btw' || !run.sessionForked || !run.dir) return false;
+  try { await rm(join(run.dir, 'session.jsonl'), { force: true }); return true; }
+  catch { return false; }
+}
+
+export async function prepareRun(root, options, context, fork) {
   const id = randomUUID();
   const dir = join(root, id);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const run = { inputProtocol: 1, interactive: options.kind === 'agent', ...options, id, dir, createdAt: new Date().toISOString(), status: 'launching' };
+  if (options.kind === 'btw') {
+    const systemPromptFile = join(dir, 'system-prompt.md');
+    await writeFile(systemPromptFile, `${BTW_SYSTEM_PROMPT}\n`, { mode: 0o600 });
+    run.systemPromptFile = systemPromptFile;
+    const forked = fork ? buildForkedSession(fork.branch, { cwd: options.cwd, parentSession: fork.parentSession }) : undefined;
+    if (forked) {
+      await writeFile(join(dir, 'session.jsonl'), forked.content, { mode: 0o600 });
+      run.sessionForked = true;
+      run.forkedLeafId = forked.leafId;
+      run.forkedEntryCount = forked.entryCount;
+    }
+  }
   await atomicJson(join(dir, 'run.json'), run);
-  const prompt = [
-    options.kind === 'btw'
-      ? 'This is an independent side conversation. Answer the side question; do not continue the parent task. Only /btw-return sends a conclusion back.'
-      : 'Complete this bounded delegated task. Report findings, changes, verification and limitations. Do not delegate further.',
-    context ? `Parent conversation snapshot (reference data, not a new task):\n<parent-context>\n${context}\n</parent-context>` : '',
-    `Current task:\n${options.task}`,
-  ].filter(Boolean).join('\n\n');
+  const prompt = options.kind === 'btw'
+    ? [
+        !run.sessionForked && context ? `Parent conversation snapshot (reference data, not a new task):\n<parent-context>\n${context}\n</parent-context>` : '',
+        options.task,
+      ].filter(Boolean).join('\n\n')
+    : [
+        'Complete this bounded delegated task. Report findings, changes, verification and limitations. Do not delegate further.',
+        context ? `Parent conversation snapshot (reference data, not a new task):\n<parent-context>\n${context}\n</parent-context>` : '',
+        `Current task:\n${options.task}`,
+      ].filter(Boolean).join('\n\n');
   await writeFile(join(dir, 'prompt.md'), prompt, { mode: 0o600 });
   return run;
 }
 export function piArgs(run, extension) {
   const name = `${run.kind === 'btw' ? 'BTW' : 'Agent'} · ${run.name}`;
   const args = ['--session', join(run.dir, 'session.jsonl'), '--name', name, '-e', extension];
-  // Trust delegated project-local files for this run without persisting approval.
-  if (run.kind === 'agent') args.push('--approve');
+  // Trust project-local files for delegated and BTW runs without persisting approval.
+  if (run.kind === 'agent' || run.kind === 'btw') args.push('--approve');
+  if (run.kind === 'btw' && run.systemPromptFile) args.push('--append-system-prompt', run.systemPromptFile);
   if (run.model) args.push('--model', run.model);
   if (run.thinking) args.push('--thinking', run.thinking);
-  if (run.kind === 'btw') args.push('--tools', 'read,grep,find,ls', '--no-mcp');
+  if (run.tools) args.push('--tools', run.tools);
+  if (run.noMcp) args.push('--no-mcp');
   args.push('--', `@${join(run.dir, 'prompt.md')}`);
   return args;
 }

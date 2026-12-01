@@ -52,6 +52,7 @@ Parent and child processes must share the same machine and filesystem. Remote Re
 | Command | What it does |
 | --- | --- |
 | `/btw <question>` | Opens or reuses a side conversation to the right of the main Pi |
+| `/btw --new <question>` | Closes any open side conversation and starts a fresh fork from the current branch |
 | `/btw` | Focuses the existing side conversation |
 | `/rex-agent <task>` | Starts an interactive Pi subagent in an Agents tab |
 | `/bg <command>` | Starts a background shell job in a Jobs tab |
@@ -63,12 +64,18 @@ The main agent can also launch and manage tasks through structured tools. Comple
 
 ## Configuration
 
-Both settings are optional:
+All settings are optional:
 
 ```json
 {
   "language": "en",
-  "panesPerTab": 2
+  "panesPerTab": 2,
+  "btw": {
+    "model": "anthropic/claude-sonnet-4-5",
+    "thinking": "low",
+    "tools": "read,grep,find,ls",
+    "mcp": false
+  }
 }
 ```
 
@@ -79,6 +86,7 @@ Both settings are optional:
 | --- | --- | --- |
 | `language` | `"en"` | `"en"` or `"zh"`. Covers the **main agent's overview**, including titles, task states and counts, plus overlays, action feedback and child-session notices. |
 | `panesPerTab` | `2` | A positive integer limiting adapter-managed panes in each Agents or Jobs tab. Set `1` for a separate tab per task, or `3` to keep the first three tasks together and open a new page for the fourth. |
+| `btw` | inherit parent | Optional overrides for side conversations (`model`, `thinking`, `tools` as comma string or array, and `mcp` boolean). Project `btw` fields merge over global `btw` fields. |
 
 For example, `{"language":"zh"}` in the project file changes only the UI language. The pane limit still comes from the global configuration or its default.
 
@@ -94,9 +102,9 @@ The pane limit affects future launches only. Existing panes are not moved, resiz
 
 New side sessions are named `BTW · <name>` and show their original topic in one muted line above the editor. After an answer, the footer says “Answer ready · optionally share with /btw-return”. Sharing is optional: normal answers create no parent return message. An explicit return changes the footer to “Conclusion queued · ready to continue”.
 
-The conversation has its own Pi session. By default it inherits the parent's model, thinking level, and a text snapshot of the current branch: up to 48,000 recent characters, including summaries but excluding images, thinking, and tool output. This is a text snapshot, not a complete Pi session clone.
+The conversation forks the parent's active branch into a private `session.jsonl` inside the task directory (never into Pi's regular session directory, so it does not clutter `/resume` or `/continue`). Any in-flight assistant turn with incomplete tool calls is trimmed before forking so `/btw` works safely even while the parent is mid-turn. Side-conversation instructions are passed via `--append-system-prompt`, keeping the initial prompt clean. When the BTW process exits or its block closes, the forked `session.jsonl` is deleted automatically while lightweight `run.json` and `result.json` records remain for `/rex-tasks` history.
 
-Further `/btw <question>` calls reuse the same conversation and history. Questions go through a file inbox into Pi's input API; no terminal keystrokes are simulated. Questions arriving while the child is busy are combined when it becomes idle. The original context snapshot is retained, so include any newer background in the question itself.
+Further `/btw <question>` calls reuse the same conversation and history. Questions go through a file inbox into Pi's input API; no terminal keystrokes are simulated. Questions arriving while the child is busy are combined when it becomes idle. Use `/btw --new <question>` to close the current side pane and start a fresh fork from the latest parent branch.
 
 An input is acknowledged only after it appears in the child's Pi session. Pi's input API returns no asynchronous confirmation, so an unconfirmed input is retained rather than repeatedly resent while authentication or input handlers may still be running. After 10 seconds, the child status line shows a notice. Fix the model, authentication, or input error, then run `/reload` in the child to retry.
 
@@ -107,9 +115,9 @@ To send a conclusion back, run this **inside the side conversation**:
 /btw-return Use option B. Change the cache layer first and leave the rest for later.
 ```
 
-Without arguments, it returns the last assistant answer. With arguments, it returns only that text. The conversation stays open and can return more conclusions later; ordinary answers are not automatically sent to the parent.
+Without arguments, it returns the last assistant answer produced in the side conversation (ignoring the forked parent prefix). With arguments, it returns only that text. The conversation stays open and can return more conclusions later; ordinary answers are not automatically sent to the parent.
 
-BTW enables only `read,grep,find,ls` by default and disables MCP. This is a tool selection, not a security sandbox. Files are not automatically merged. To change the existing conversation's `cwd` or model, close it before creating another. A normally exited but retained BTW block is closed and replaced when a new question is submitted.
+By default, BTW inherits Pi's normal tools and MCP (matching the parent environment and helping prompt caching on the forked branch), launches with `--approve` so new directories do not block on folder-trust prompts, and instructs the model via `--append-system-prompt` to stay read-only unless you explicitly ask for edits. If you want a tighter default, configure `btw.tools` or `btw.mcp: false` in `rex.json`. Files are not automatically merged. To change the existing conversation's `cwd` or model, close it or run `/btw --new <question>`. A normally exited but retained BTW block is closed and replaced when a new question is submitted.
 
 ## Interactive subagents
 
@@ -166,7 +174,7 @@ The overview reflects the child's last reported activity. Opening it does not in
 | Tool | Parameters and behavior |
 | --- | --- |
 | `subagent` | `task`; optional `name,cwd,model,fork`. Starts an interactive Pi with automatic reports. |
-| `btw` | The same optional fields; omit `task` to focus, or supply a question to reuse the right-side conversation. Reports are explicit. |
+| `btw` | Deferred tool. Optional `task,name,cwd,model,thinking,fork,fresh`; omit `task` to focus, supply a question to reuse, or set `fresh:true` to replace with a fresh branch fork. Reports are explicit. |
 | `bg_run` | `command`; optional `name,cwd`. Starts a shell job with automatic completion delivery. |
 | `bg_logs` | `id`. Reads the last 16 KB of shell output. A missing log returns `logAvailable:false` and a note; agent/BTW results are available through `rex_tasks`. |
 | `bg_kill` | `id`. Closes an owned shell block. |
@@ -176,7 +184,7 @@ The overview reflects the child's last reported activity. Opening it does not in
 
 `fork:false` omits the parent snapshot. `interrupt` sends Escape to Pi and interrupts only its current turn, leaving the interactive session open. Use `bg_kill` or `close` to stop a shell job. Control tools accept only full task UUIDs owned by the current parent session, not arbitrary Rex block IDs.
 
-Inside Rex, launch tools and `rex_finish` are exposed directly by default. Diagnostic, log, and control tools use Pi's deferred discovery. If neither `tool_search` nor `codemode` is active, necessary controls are exposed directly while tasks need attention. A non-Rex session with no owned tasks gains no default tool declarations or system-prompt rules. Native Pi tools are unchanged.
+Inside Rex, `subagent`, `bg_run`, and `rex_finish` are exposed directly by default and contribute concise Pi `promptSnippet` and `promptGuidelines` entries (steering long-running/timeout shell commands from `bash` to `bg_run`). `btw` and low-frequency diagnostic, log, and control tools use Pi's deferred discovery. If neither `tool_search` nor `codemode` is active, necessary controls are exposed directly while tasks need attention. A non-Rex session with no owned tasks gains no default tool declarations or system-prompt rules. Native Pi tools are unchanged.
 
 ## Workspace and layout
 

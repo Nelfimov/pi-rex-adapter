@@ -300,3 +300,48 @@ test('closed Jobs pages do not advance the next page number', async t => {
   assert.equal(next.layout.page, 2);
   assert.equal(next.layout.title, 'Jobs 2 · owner-12');
 });
+
+test('/btw --new closes existing idle BTW, cleans up its fork, preserves completed status, and rejects empty task without closing', async t => {
+  const root = await temp(t), client = fakeRex();
+  const prev = [process.env.REX_SESSION, process.env.REX_BLOCK];
+  process.env.REX_SESSION = 'rex'; process.env.REX_BLOCK = 'parent';
+  t.after(() => {
+    if (prev[0] === undefined) delete process.env.REX_SESSION; else process.env.REX_SESSION = prev[0];
+    if (prev[1] === undefined) delete process.env.REX_BLOCK; else process.env.REX_BLOCK = prev[1];
+  });
+  const events = {}, commands = {}, tools = {}, errors = [];
+  const branch = [{ id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Turn 1' } }];
+  const ctx = {
+    cwd: root, hasUI: false, isIdle: () => true,
+    sessionManager: { getSessionDir: () => root, getSessionId: () => 'owner', getEntries: () => [], getBranch: () => branch },
+    ui: { notify: msg => errors.push(msg), setStatus() {} },
+  };
+  adapter({
+    on: (n, f) => { events[n] = f; }, registerCommand: (n, c) => { commands[n] = c; },
+    registerTool: def => { tools[def.name] = def; }, getThinkingLevel: () => 'off',
+  }, { rex: client });
+  t.after(() => events.session_shutdown());
+  await events.session_start({}, ctx);
+  await commands.btw.handler('first question', ctx);
+  const first = (await listRuns(join(root, 'rex-adapter', 'owner')))[0];
+  assert.equal(first.sessionForked, true);
+  await atomicJson(join(first.dir, 'activity.json'), { task: 'completed', process: 'idle' });
+  await atomicJson(join(first.dir, 'result.json'), { text: 'First answer', status: 'completed' });
+  // Empty --new must reject without closing the open BTW.
+  await commands.btw.handler('--new', ctx);
+  assert.equal(client.blocks.has(first.block), true);
+  // --new with a question replaces it with a fresh fork and cleans the old session.jsonl.
+  branch.push({ id: 'a1', parentId: 'u1', type: 'message', message: { role: 'assistant', content: 'Turn 1 answer' } });
+  await commands.btw.handler('--new second question', ctx);
+  assert.equal(client.blocks.has(first.block), false);
+  const firstAfter = await readJson(join(first.dir, 'run.json'));
+  assert.equal(firstAfter.closed, true);
+  assert.equal(firstAfter.status, 'completed');
+  assert.equal(firstAfter.sessionCleaned, true);
+  assert.ok(!(await readdir(first.dir)).includes('session.jsonl'));
+  const runs = await listRuns(join(root, 'rex-adapter', 'owner'));
+  const second = runs.find(r => r.id !== first.id);
+  assert.equal(second.sessionForked, true);
+  assert.equal(second.forkedLeafId, 'a1');
+  assert.ok((await readdir(second.dir)).includes('session.jsonl'));
+});

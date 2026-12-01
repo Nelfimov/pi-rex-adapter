@@ -161,3 +161,39 @@ test('child UI uses the parent configuration directory even when delegated cwd d
   await commands['btw-return'].handler('answer', ctx);
   assert.equal(notices.at(-1), 'Conclusion queued for the parent session');
 });
+
+test('btw config merges global and project fields, validates bad values, and applies to BTW launches', async t => {
+  const dir = await temp(t); envFor(t, dir);
+  const globalDir = join(dir, 'global');
+  await mkdir(globalDir, { recursive: true });
+  await writeFile(join(globalDir, 'rex.json'), JSON.stringify({
+    btw: { model: 'anthropic/sonnet', thinking: 'low', mcp: false },
+  }));
+  await settings(dir, { btw: { tools: ['read', 'bash'], thinking: 'medium' } });
+  const loaded = await loadConfig(dir, { env: { PI_CODING_AGENT_DIR: globalDir }, home: dir });
+  assert.deepEqual(loaded, {
+    config: { language: 'en', panesPerTab: 2, btw: { model: 'anthropic/sonnet', thinking: 'medium', tools: 'read,bash', mcp: false } },
+    errors: [],
+  });
+  await settings(dir, { btw: { thinking: 'bogus', mcp: 'no', tools: [], unknown: 1 } });
+  const bad = await loadConfig(dir, { env: { PI_CODING_AGENT_DIR: globalDir }, home: dir });
+  assert.equal(bad.errors.length, 4);
+  assert.deepEqual(bad.config.btw, { model: 'anthropic/sonnet', thinking: 'low', mcp: false });
+  await settings(dir, { btw: { tools: 'read,bash', thinking: 'low', mcp: false } });
+  let opened;
+  const h = harness(dir, t);
+  const parentEntries = [{ id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'Parent turn' } }];
+  h.ctx.sessionManager.getBranch = () => parentEntries;
+  h.ctx.sessionManager.getSessionFile = () => join(dir, 'parent.jsonl');
+  const origOpen = h.tools.btw;
+  assert.ok(origOpen);
+  await h.events.session_start({}, h.ctx);
+  const res = await h.launch('btw', 'Check this');
+  assert.equal(res.isError, undefined);
+  const run = JSON.parse(await (await import('node:fs/promises')).readFile(join(res.details.artifacts, 'run.json'), 'utf8'));
+  assert.equal(run.model, 'anthropic/sonnet');
+  assert.equal(run.thinking, 'low');
+  assert.equal(run.tools, 'read,bash');
+  assert.equal(run.noMcp, true);
+  assert.equal(run.sessionForked, true);
+});
