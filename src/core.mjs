@@ -63,7 +63,11 @@ export async function piExecutable(env = process.env, argv1 = process.argv[1]) {
 }
 export function detectHost(env = process.env) {
   if (env.TERM_PROGRAM === 'tern' && env.TERN_PANE) return { backend: 'tern', block: String(env.TERN_PANE) };
-  if (env.REX_SESSION && env.REX_BLOCK) return { backend: 'rex', session: env.REX_SESSION, block: env.REX_BLOCK };
+  if (env.REX_BLOCK) {
+    return env.REX_SESSION
+      ? { backend: 'rex', session: env.REX_SESSION, block: env.REX_BLOCK }
+      : { backend: 'rex', block: env.REX_BLOCK };
+  }
   if (env.TERN_PANE) return { backend: 'tern', block: String(env.TERN_PANE) };
   return undefined;
 }
@@ -82,6 +86,21 @@ export class Rex {
     signal?.throwIfAborted();
     const binary = await this.executable();
     return JSON.parse(await this.run(binary, args, signal));
+  }
+  async parentContext(env = process.env, signal) {
+    const block = env.REX_BLOCK;
+    if (!block) throw new Error('Start Pi inside Rex (REX_BLOCK is required).');
+    if (env.REX_SESSION) return { session: env.REX_SESSION, block };
+    const result = await this.json(['block', 'inspect', block, '-s', block, '--json'], signal);
+    const session = result?.session_id;
+    if (typeof session !== 'string' || !session) {
+      throw new Error(`Rex block ${block} was not found in any active session.`);
+    }
+    return {
+      session,
+      block,
+      ...(typeof result?.block?.window_id === 'string' ? { window: result.block.window_id } : {}),
+    };
   }
   async open(manifest, runner, signal) {
     signal?.throwIfAborted();

@@ -6,6 +6,8 @@
 
 Send a code review to another Pi agent. Explore a side question beside your main conversation. Let a long build finish in the background. pi-rex-adapter gives each task a place in Rex—and brings the results back when they are ready.
 
+![pi-rex-adapter running in Rex: main Pi with live Rex Tasks overview on the left, a BTW side conversation on the right, and dedicated Agents and Jobs tabs in the sidebar](https://raw.githubusercontent.com/xiangsam/pi-rex-adapter/main/assets/workspace-overview.png)
+
 - **Full Pi subagents.** Delegate work to interactive Pi sessions in dedicated tabs. Get results automatically, then step into a session whenever you want to continue the conversation.
 - **A conversation on the side.** `/btw` opens an independent Pi beside your main chat. Only the conclusions you choose to return enter the main conversation.
 - **Background jobs that report back.** `/bg` runs long shell commands, delivers their exit code and output, and closes the pane after delivery.
@@ -39,7 +41,7 @@ Or try it for one session:
 pi -e git:github.com/xiangsam/pi-rex-adapter
 ```
 
-The parent Pi must run inside Rex or Tern. The adapter auto-detects the host from `REX_SESSION`/`REX_BLOCK` (Rex) or `TERN_PANE` (Tern) and targets the parent pane regardless of focus. Each command resolves the executable again: `PI_REX_BIN` / `REX_BIN_DIR` / `PATH` / standard macOS app paths for Rex, and `PI_TERN_BIN` / `TERN_EXE` / `PATH` / `~/.local/bin/tern` / `Tern.app` for Tern. Child sessions use the current Pi entry point unless `PI_REX_PI_BIN` is set.
+The parent Pi must run inside Rex or Tern. The adapter auto-detects the host from `REX_BLOCK` (Rex; resolving the session from `REX_SESSION` if present or via `rex block inspect`) or `TERN_PANE` (Tern) and targets the parent pane regardless of focus. Each command resolves the executable again: `PI_REX_BIN` / `REX_BIN_DIR` / `PATH` / standard macOS app paths for Rex, and `PI_TERN_BIN` / `TERN_EXE` / `PATH` / `~/.local/bin/tern` / `Tern.app` for Tern. Child sessions use the current Pi entry point unless `PI_REX_PI_BIN` is set.
 
 Parent and child processes must share the same machine and filesystem. Remote Rex/Tern hosts are not supported.
 

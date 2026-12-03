@@ -6,6 +6,8 @@
 
 把代码审查交给独立的 Pi agent，在主对话右侧讨论一个临时问题，让耗时的构建与测试在后台运行。pi-rex-adapter 把这些工作放进 Rex 的 tab 和 pane，完成后主动把结果送回来。
 
+![pi-rex-adapter 在 Rex 中的运行效果：左侧为主 Pi 与实时任务概览，右侧为 BTW 侧聊窗格，侧边栏自动按 Agents 与 Jobs 分组管理标签页](https://raw.githubusercontent.com/xiangsam/pi-rex-adapter/main/assets/workspace-overview.png)
+
 - **完整的 Pi 子 agent**：在专属 tab 中运行，自动回报每轮结果，随时进入继续交流。
 - **随手发起的侧聊**：`/btw` 在主对话右侧开启独立会话，只有你选择的结论才回到主线。
 - **会主动回报的后台任务**：`/bg` 运行长命令，回传退出码和日志摘要，送达后自动收起 pane。
@@ -34,7 +36,7 @@ pi -e git:github.com/xiangsam/pi-rex-adapter
 
 也可以从 GitHub 安装：`pi install git:github.com/xiangsam/pi-rex-adapter`。
 
-父进程必须在 Rex 或 Tern 中运行，按 `REX_SESSION`+`REX_BLOCK`（Rex）或 `TERN_PANE`（Tern）自动识别宿主终端，始终定位父窗格而不是界面当前焦点。每次调用都会重新查找可执行文件：Rex 依次检查 `PI_REX_BIN`、`REX_BIN_DIR`、`PATH` 与 macOS 应用路径；Tern 依次检查 `PI_TERN_BIN`、`TERN_EXE`、`PATH`、`~/.local/bin/tern` 与 `Tern.app`。子进程默认使用当前 Pi 的入口，`PI_REX_PI_BIN` 可覆盖。运行环境为同一台机器、同一文件系统；不支持远程 host。
+父进程必须在 Rex 或 Tern 中运行，按 `REX_BLOCK`（Rex；有 `REX_SESSION` 时直接复用，否则通过 `rex block inspect` 自动解析会话）或 `TERN_PANE`（Tern）自动识别宿主终端，始终定位父窗格而不是界面当前焦点。每次调用都会重新查找可执行文件：Rex 依次检查 `PI_REX_BIN`、`REX_BIN_DIR`、`PATH` 与 macOS 应用路径；Tern 依次检查 `PI_TERN_BIN`、`TERN_EXE`、`PATH`、`~/.local/bin/tern` 与 `Tern.app`。子进程默认使用当前 Pi 的入口，`PI_REX_PI_BIN` 可覆盖。运行环境为同一台机器、同一文件系统；不支持远程 host。
 
 ## 配置
 

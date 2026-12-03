@@ -311,7 +311,7 @@ export default function adapter(pi, dependencies = {}) {
   async function launchUnlocked(kind, params, ctx, signal) {
     if (!root || ctx.sessionManager.getSessionId() !== current?.sessionManager.getSessionId()) throw new Error('Session is not ready');
     const host = detectHost();
-    if (!host) throw new Error('Start Pi inside Rex (REX_SESSION and REX_BLOCK) or Tern (TERN_PANE).');
+    if (!host) throw new Error('Start Pi inside Rex (REX_BLOCK) or Tern (TERN_PANE).');
     const task = params.task?.trim();
     const name = params.name?.trim() || fit(task?.split('\n')[0] || kind, 48);
     const launchRoot = root, epoch = generation;

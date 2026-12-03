@@ -17,9 +17,15 @@ async function temp(t) {
 test('detectHost distinguishes Rex, Tern, nested Tern inside Rex, and plain terminals', () => {
   assert.equal(detectHost({}), undefined);
   assert.deepEqual(detectHost({ REX_SESSION: 's1', REX_BLOCK: 'b1' }), { backend: 'rex', session: 's1', block: 'b1' });
+  assert.deepEqual(detectHost({ REX_BLOCK: 'block:1' }), { backend: 'rex', block: 'block:1' });
+  assert.deepEqual(detectHost({ REX_BLOCK: 'block:1', TERM_PROGRAM: 'rex' }), { backend: 'rex', block: 'block:1' });
   assert.deepEqual(detectHost({ TERN_PANE: '4294967299' }), { backend: 'tern', block: '4294967299' });
   assert.deepEqual(
     detectHost({ REX_SESSION: 's1', REX_BLOCK: 'b1', TERN_PANE: '4294967299', TERM_PROGRAM: 'tern' }),
+    { backend: 'tern', block: '4294967299' },
+  );
+  assert.deepEqual(
+    detectHost({ REX_BLOCK: 'block:1', TERN_PANE: '4294967299', TERM_PROGRAM: 'tern' }),
     { backend: 'tern', block: '4294967299' },
   );
 });

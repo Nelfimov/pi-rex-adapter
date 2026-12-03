@@ -42,6 +42,24 @@ test('rex executable is resolved again after its path disappears', async t => {
   await assert.rejects(moving.inspect({ block: 'b', rexSession: 's' }), error => error.code === 'REX_BLOCK_NOT_FOUND');
   assert.deepEqual(seen, ['/old/rex', '/new/rex', '/missing']);
 });
+test('Rex.parentContext resolves session_id from REX_BLOCK when REX_SESSION is absent', async () => {
+  const calls = [];
+  const rex = new Rex('rex', async (_file, args) => {
+    calls.push(args);
+    return JSON.stringify({ session_id: 'session:resolved', block: { block_id: 'block:abc', window_id: 'window:w1' } });
+  });
+  assert.deepEqual(
+    await rex.parentContext({ REX_BLOCK: 'block:abc' }),
+    { session: 'session:resolved', block: 'block:abc', window: 'window:w1' },
+  );
+  assert.deepEqual(calls, [['block', 'inspect', 'block:abc', '-s', 'block:abc', '--json']]);
+  assert.deepEqual(
+    await rex.parentContext({ REX_SESSION: 'session:legacy', REX_BLOCK: 'block:abc' }),
+    { session: 'session:legacy', block: 'block:abc' },
+  );
+  assert.equal(calls.length, 1);
+  await assert.rejects(rex.parentContext({}), /REX_BLOCK/);
+});
 test('BTW placement anchors on the parent, preserves focus, and keeps arguments literal', async () => {
   let args;
   const rex = new Rex('rex', async (_file, argv) => { args = argv; return '{"block_ids":["new","parent"]}'; });
@@ -459,4 +477,39 @@ test('cancelled shell without result.json retains signal reason and reports resu
   const result = await h.tools.rex_tasks.execute('x', {}, undefined, undefined, h.ctx);
   assert.equal(result.details[0].resultAvailable, false);
   assert.equal(result.details[0].taskState, 'cancelled');
+});
+
+test('adapter activates and launches in Rex preview.27+ when only REX_BLOCK is set', async t => {
+  const dir = await temporary(t);
+  const keys = ['REX_SESSION', 'REX_BLOCK', 'TERN_PANE', 'TERM_PROGRAM'];
+  const prev = keys.map(k => process.env[k]);
+  for (const k of keys) delete process.env[k];
+  process.env.REX_BLOCK = 'block:parent-27';
+  process.env.TERM_PROGRAM = 'rex';
+  t.after(() => {
+    for (const [i, k] of keys.entries()) {
+      if (prev[i] === undefined) delete process.env[k]; else process.env[k] = prev[i];
+    }
+  });
+  let opened;
+  const mockRex = {
+    async parentContext(env) {
+      assert.equal(env.REX_BLOCK, 'block:parent-27');
+      return { session: 'session:resolved-27', block: 'block:parent-27', window: 'window:main' };
+    },
+    async inspect() { return { window: 'window:main' }; },
+    async open(run) { opened = run; run.window = 'window:jobs'; return 'block:child-27'; },
+    async process() { return { last_exit: null }; },
+    events(_s, handlers) { setImmediate(() => handlers.onReady()); return () => {}; },
+  };
+  const h = harness(dir, [], { rex: mockRex });
+  t.after(() => h.events.session_shutdown());
+  assert.equal(h.tools.bg_run.exposure, 'direct');
+  assert.equal(h.tools.subagent.exposure, 'direct');
+  await h.events.session_start({}, h.ctx);
+  const res = await h.tools.bg_run.execute('c1', { command: 'echo ok' }, undefined, undefined, h.ctx);
+  assert.equal(res.isError, undefined);
+  assert.equal(opened.backend, 'rex');
+  assert.equal(opened.rexSession, 'session:resolved-27');
+  assert.equal(opened.anchor, 'block:parent-27');
 });
