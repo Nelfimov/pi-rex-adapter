@@ -165,7 +165,7 @@ BTW 回传是可选操作：普通回答结束后提示“答案已就绪 · 可
 
 借鉴 [pi-herdr-agents](https://github.com/giuseppecrj/pi-herdr-agents) 的独立子进程、非阻塞委派、结果回传，以及 [pi-background-tasks](https://github.com/SakikoTogawa233/pi-background-tasks) 的持久任务登记和完成通知；Rex 负责 session/window/block 布局与进程。实现为独立包，未复制上述项目源码，也不是两者全部功能的移植。
 
-Agent 和 BTW 由 Rex 直接启动 Pi：短暂的 `env` 设置任务目录与 PATH 后替换为 Pi，不再常驻一层 adapter Node supervisor。终端标题与原生 `app=pi` 状态由 Pi 自己管理。Shell 保留 runner，负责完整日志、终端输出、背压和进程组取消；它以 `app=shell` 上报身份，不再被识别成 Pi。已启动的旧子进程保持原架构，关闭后重新创建才使用新路径。
+Agent 和 BTW 启动时接收父进程环境，然后替换为 Pi，不再常驻一层 adapter Node supervisor。终端标题与原生 `app=pi` 状态由 Pi 自己管理。Shell 保留 runner，负责完整日志、终端输出、背压和进程组取消；它以 `app=shell` 上报身份，不再被识别成 Pi。已启动的旧子进程保持原架构，关闭后重新创建才使用新路径。
 
 存在直接启动的 Pi pane 时，父扩展为每个 Rex session 保留一条事件订阅，将终端退出写入 `exit.json`，并跟踪 block 关闭。首次订阅、新增任务及断线重连时核对 `process.last_exit`，同一 session 的恢复查询串行执行；正常运行不循环查询进程，也不阻塞主 agent 的回合边界。父会话 reload/退出时释放订阅，保留子进程；断线重连采用有上限的退避。
 
@@ -177,7 +177,7 @@ Agent 和 BTW 由 Rex 直接启动 Pi：短暂的 `env` 设置任务目录与 PA
 
 Shell block 在结果确认送达后自动清理；子 agent 由主 agent 通过 `rex_finish` 收尾，BTW 默认保留。也可通过 `/rex-tasks` 中的任务操作 显式关闭。重复或并发关闭同一任务幂等。关闭前已完成的任务保留原状态；关闭导致的进程退出归为 cancelled，通知仍保留信号/启动失败原因。任务记录与日志不自动删除，长驻任务日志会持续增长。对于 Shell 和旧版 runner 任务，若 runner 被 SIGKILL、Rex 崩溃或主机断电而未写出退出记录，状态可能停留在 running/uncertain，需要检查 block；不将缺失记录误判为成功。通知对普通 reload 可去重，进程崩溃与队列持久化的极小窗口内不保证事务式 exactly-once。Shell 在 POSIX 下使用独立进程组，runner 收到终止信号时转发给该组，2 秒后仍未结束则升级终止；主动脱离该组的进程不在此保证内。
 
-子进程使用 Rex 环境和父进程的 PATH，不复制主 Pi 的全部环境变量或临时凭证；模型认证应能由子 Pi 的正常配置加载。命令、子 agent 与项目扩展均以当前用户权限运行。
+子进程以新终端窗格的环境为基础，只继承父 Pi 的 [Pi 进程设置、编辑器和代理变量](https://docs.pi.dev/latest/environment-variables)、`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`PATH` 和 adapter 可执行文件选择变量（`PI_REX_BIN`、`PI_REX_PI_BIN`、`PI_TERN_BIN`、`REX_BIN_DIR`、`TERN_EXE`）。父会话和终端标识不会被继承；`PI_REX_RUN_DIR` 为新任务单独设置。其他变量（包括其他供应商和自定义模型的凭证）须在终端环境或 Pi 配置中提供。选定变量通过本地连接传递，不写入任务记录。
 
 ## 发布版本
 

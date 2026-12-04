@@ -231,7 +231,7 @@ Parent Pi → task record → Rex block → Pi (Agent / BTW)
         process exits   ← Rex events / recovery inspection
 ```
 
-Agent and BTW panes start Pi directly. A short-lived `env` invocation sets the task directory and PATH, then replaces itself with Pi; there is no adapter Node supervisor in these panes. Pi owns its terminal title and native `app=pi` status. Shell keeps its runner for full logs, terminal output, backpressure, and process-group cancellation. Existing children keep their launch architecture until closed and recreated.
+Agent and BTW panes start Pi through a short-lived Node launcher that replaces itself with Pi using `process.execve` (Node 22.19 or newer); there is no adapter supervisor in these panes. Pi owns its terminal title and native `app=pi` status. Shell keeps its runner for full logs, terminal output, backpressure, and process-group cancellation. Existing children keep their launch architecture until closed and recreated.
 
 While direct Pi panes exist, the parent maintains one Rex event subscription per Rex session. Terminal exit events persist `exit.json`; block closure updates the task record. Initial subscription, newly added tasks, and reconnection reconcile `process.last_exit`, with recovery queries serialized per session. This does not add a recurring process polling loop or block model boundaries. Reload/session shutdown releases the subscription without closing children; reconnection uses bounded backoff.
 
@@ -253,7 +253,7 @@ Repeated or concurrent closes are idempotent. A task completed before closing ke
 
 On POSIX, shell jobs have an isolated process group. The runner forwards termination signals to the group and escalates after two seconds if necessary. Processes that deliberately leave that group are outside this guarantee. For shell and legacy runner tasks, SIGKILL, a Rex crash, or power loss may prevent exit records from being written, leaving the last state stale. Direct Pi recovery requires Rex to be reachable; transport errors never prove that a block was removed. Missing records never imply success. Ordinary reloads deduplicate delivery; crash windows do not provide transactional exactly-once guarantees.
 
-Children use the Rex environment and the parent's `PATH`, without copying the parent's entire environment or temporary credentials. Model authentication should be available through the child's normal Pi configuration. Commands, agents, and project extensions run with the current user's permissions.
+New agents, BTW conversations, and shell jobs start with the Rex or Tern pane's environment. They inherit from the parent Pi only the process settings, editor and proxy variables listed in [Pi's environment documentation](https://docs.pi.dev/latest/environment-variables), `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `PATH`, and the adapter's executable-selection variables (`PI_REX_BIN`, `PI_REX_PI_BIN`, `PI_TERN_BIN`, `REX_BIN_DIR`, `TERN_EXE`). Parent session metadata and terminal identity are not inherited; `PI_REX_RUN_DIR` is set for the new task. Other variables, including credentials for other providers and custom models, must be available in the terminal host's environment or Pi configuration. The selected variables are transferred over a one-shot Unix socket in a private temporary directory, not through command arguments or task files; an unclaimed socket expires after 30 seconds. Processes running as the same user have the same access permissions.
 
 ## Development and verification
 

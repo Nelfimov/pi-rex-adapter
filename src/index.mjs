@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Rex, rexExecutable, piExecutable, detectHost, atomicJson, readJson, listRuns, prepareRun,
   contextSnapshot, cleanupForkSession, tailFile, runStatus, runStates } from './core.mjs';
 import { Tern, ternExecutable } from './tern.mjs';
+import { offerEnvironment } from './environment.mjs';
 
 import { withLayoutLock, existingBtw, choosePlacement } from './layout.mjs';
 import { registerChild } from './child.mjs';
@@ -336,7 +337,6 @@ export default function adapter(pi, dependencies = {}) {
         runtime: kind === 'shell' ? 'shell-runner' : 'direct-pi',
         backend: host.backend, rexSession: parent.session, anchor: parent.block,
         ...(kind === 'shell' ? {} : { piBin: await piExecutable() }),
-        path: process.env.PATH,
         model: params.model || btwConfig?.model || (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
         thinking: params.thinking || btwConfig?.thinking || pi.getThinkingLevel(),
         ...(btwConfig?.tools ? { tools: btwConfig.tools } : {}),
@@ -352,8 +352,11 @@ export default function adapter(pi, dependencies = {}) {
         ? contextSnapshot(ctx.sessionManager.getBranch())
         : '';
       const run = await prepareRun(launchRoot, options, context, fork);
-      let requested = false;
+      let requested = false, offer;
       try {
+        signal.throwIfAborted();
+        offer = await offerEnvironment();
+        run.envSocket = offer.path;
         signal.throwIfAborted();
         requested = true;
         run.block = await client.open(run, runner, signal);
@@ -361,8 +364,9 @@ export default function adapter(pi, dependencies = {}) {
       } catch (e) {
         // Creation can have succeeded even if its acknowledgement was lost.
         run.status = requested ? 'uncertain' : 'cancelled'; run.error = e.message;
-        if (!requested) run.closed = true;
+        if (!requested) { run.closed = true; offer?.close(); }
       }
+      delete run.envSocket;
       await atomicJson(join(run.dir, 'run.json'), run);
       if (epoch === generation) { tracked.set(run.id, run.dir); monitor(); void reconcile(); }
       return { id: run.id, block: run.block, window: run.window, status: run.status, error: run.error, artifacts: run.dir,

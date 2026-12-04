@@ -4,7 +4,7 @@ import { access } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { directPiCommand, exec } from './core.mjs';
+import { launchCommand, exec } from './core.mjs';
 
 export async function ternExecutable(env = process.env) {
   const home = env.HOME || homedir();
@@ -74,7 +74,7 @@ export class Tern {
     signal?.throwIfAborted();
     const layout = manifest.layout;
     const split = layout?.mode === 'split' || (!layout && manifest.kind === 'btw');
-    const command = manifest.runtime === 'direct-pi' ? directPiCommand(manifest) : [process.execPath, runner, manifest.dir];
+    const command = launchCommand(manifest, runner);
     const args = split
       ? ['split', String(layout?.anchor || manifest.anchor), layout?.direction || 'right']
       : ['new', 'tab', String(manifest.rexSession)];
