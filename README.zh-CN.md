@@ -36,7 +36,7 @@ pi -e git:github.com/xiangsam/pi-rex-adapter
 
 也可以从 GitHub 安装：`pi install git:github.com/xiangsam/pi-rex-adapter`。
 
-父进程必须在 Rex 或 Tern 中运行，按 `REX_BLOCK`（Rex；有 `REX_SESSION` 时直接复用，否则通过 `rex block inspect` 自动解析会话）或 `TERN_PANE`（Tern）自动识别宿主终端，始终定位父窗格而不是界面当前焦点。每次调用都会重新查找可执行文件：Rex 依次检查 `PI_REX_BIN`、`REX_BIN_DIR`、`PATH` 与 macOS 应用路径；Tern 依次检查 `PI_TERN_BIN`、`TERN_EXE`、`PATH`、`~/.local/bin/tern` 与 `Tern.app`。子进程默认使用当前 Pi 的入口，`PI_REX_PI_BIN` 可覆盖。运行环境为同一台机器、同一文件系统；不支持远程 host。
+父进程必须在 Rex 或 Tern 中运行，按 `REX_BLOCK`（Rex；有 `REX_SESSION` 时直接复用，否则通过 `rex block inspect` 自动解析会话）或 `TERN_PANE`（Tern）自动识别宿主终端，始终定位父窗格而不是界面当前焦点。每次调用都会重新查找可执行文件：Rex 依次检查 `PI_REX_BIN`、`REX_BIN_DIR`、`PATH` 与 macOS 应用路径；Tern 依次检查 `PI_TERN_BIN`、`TERN_EXE`、`PATH`、`~/.local/bin/tern` 与 `Tern.app`。子进程默认使用当前 Pi 的入口，`PI_REX_PI_BIN` 可覆盖；辅助脚本（`env-launcher.mjs`、`runner.mjs`）在 Node 环境下复用当前 Node，当 Pi 为 Bun 编译的独立可执行文件时会从 `PATH` 解析 `node`（也可用 `PI_REX_NODE_BIN` 覆盖）。运行环境为同一台机器、同一文件系统；不支持远程 host。
 
 ## 配置
 
@@ -177,7 +177,7 @@ Agent 和 BTW 通过短暂的 Node 启动器接收父进程环境，再通过 `p
 
 Shell block 在结果确认送达后自动清理；子 agent 由主 agent 通过 `rex_finish` 收尾，BTW 默认保留。也可通过 `/rex-tasks` 中的任务操作 显式关闭。重复或并发关闭同一任务幂等。关闭前已完成的任务保留原状态；关闭导致的进程退出归为 cancelled，通知仍保留信号/启动失败原因。任务记录与日志不自动删除，长驻任务日志会持续增长。对于 Shell 和旧版 runner 任务，若 runner 被 SIGKILL、Rex 崩溃或主机断电而未写出退出记录，状态可能停留在 running/uncertain，需要检查 block；不将缺失记录误判为成功。通知对普通 reload 可去重，进程崩溃与队列持久化的极小窗口内不保证事务式 exactly-once。Shell 在 POSIX 下使用独立进程组，runner 收到终止信号时转发给该组，2 秒后仍未结束则升级终止；主动脱离该组的进程不在此保证内。
 
-子进程以新终端窗格的环境为基础。Agent 和 BTW 只继承父 Pi 的 [Pi 进程设置与编辑器变量](https://docs.pi.dev/latest/environment-variables)、代理变量（`HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、`ALL_PROXY` 及其小写形式）、`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`PATH` 和 adapter 可执行文件选择变量（`PI_REX_BIN`、`PI_REX_PI_BIN`、`PI_TERN_BIN`、`REX_BIN_DIR`、`TERN_EXE`）；Shell 任务（`bg_run`）只继承 `PATH` 和代理变量，不暴露 API Key 或 Pi 界面设置。父会话和终端标识不会被继承；`PI_REX_RUN_DIR` 为新任务单独设置。其他变量（包括其他供应商和自定义模型的凭证）须在终端环境或 Pi 配置中提供。选定变量通过私有临时目录中的一次性 Unix socket 传递，不写入命令行参数或任务记录；未被读取的 socket 会在 30 秒后或父会话关闭时清理。
+子进程以新终端窗格的环境为基础。Agent 和 BTW 只继承父 Pi 的 [Pi 进程设置与编辑器变量](https://docs.pi.dev/latest/environment-variables)、代理变量（`HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、`ALL_PROXY` 及其小写形式）、`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`PATH` 和 adapter 可执行文件选择变量（`PI_REX_BIN`、`PI_REX_PI_BIN`、`PI_REX_NODE_BIN`、`PI_TERN_BIN`、`REX_BIN_DIR`、`TERN_EXE`）；Shell 任务（`bg_run`）只继承 `PATH` 和代理变量，不暴露 API Key 或 Pi 界面设置。父会话和终端标识不会被继承；`PI_REX_RUN_DIR` 为新任务单独设置。其他变量（包括其他供应商和自定义模型的凭证）须在终端环境或 Pi 配置中提供。选定变量通过私有临时目录中的一次性 Unix socket 传递，不写入命令行参数或任务记录；未被读取的 socket 会在 30 秒后或父会话关闭时清理。
 
 ## 发布版本
 

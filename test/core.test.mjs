@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { Rex, rexExecutable, piExecutable, prepareRun, readJson, atomicJson, piArgs, contextSnapshot, buildForkedSession, cleanupForkSession, tailFile, runStatus } from '../src/core.mjs';
+import { Rex, rexExecutable, piExecutable, nodeExecutable, launchCommand, directPiCommand, prepareRun, readJson, atomicJson, piArgs, contextSnapshot, buildForkedSession, cleanupForkSession, tailFile, runStatus } from '../src/core.mjs';
 import adapter from '../src/index.mjs';
 
 async function temporary(t) {
@@ -178,20 +178,125 @@ test('BTW fork trims multi-step mid-turn tool loops and custom messages back to 
   assert.match(fallbackPrompt, /Only turn in progress/);
   assert.match(fallbackPrompt, /Side question:\nQuick question$/);
 });
-test('piExecutable honors PI_REX_PI_BIN, accepts Pi entrypoints, and rejects unrelated Node scripts', async t => {
+test('piExecutable honors PI_REX_PI_BIN, accepts Pi entrypoints, skips directories, and resolves Bun-compiled binaries', async t => {
   const dir = await temporary(t);
-  const fakePi = join(dir, 'pi');
+  const firstDir = join(dir, 'first');
+  const secondDir = join(dir, 'second');
+  await mkdir(join(firstDir, 'pi'), { recursive: true });
+  await mkdir(secondDir, { recursive: true });
+  const fakePi = join(secondDir, 'pi');
   await writeFile(fakePi, '#!/bin/sh\nexit 0\n');
   await chmod(fakePi, 0o755);
-  assert.equal(await piExecutable({ PI_REX_PI_BIN: '/custom/pi', PATH: dir }, '/tmp/test.mjs'), '/custom/pi');
+  const pathEnv = `${firstDir}:${secondDir}`;
+  assert.equal(await piExecutable({ PI_REX_PI_BIN: '/custom/pi', PATH: pathEnv }, '/tmp/test.mjs'), '/custom/pi');
   assert.equal(await piExecutable({ PATH: '' }, '/usr/local/bin/pi'), '/usr/local/bin/pi');
   assert.equal(
     await piExecutable({ PATH: '' }, '/opt/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'),
     '/opt/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js',
   );
-  assert.equal(await piExecutable({ PATH: dir }, '/tmp/pi-rex-adapter-command-test.mjs'), fakePi);
+  assert.equal(await piExecutable({ PATH: pathEnv }, '/tmp/pi-rex-adapter-command-test.mjs'), fakePi);
   assert.equal(await piExecutable({ PATH: '' }, '/tmp/pi-rex-adapter-command-test.mjs'), 'pi');
-  assert.equal(await piExecutable({ PATH: dir }, undefined), fakePi);
+  assert.equal(await piExecutable({ PATH: pathEnv }, undefined), fakePi);
+  assert.equal(
+    await piExecutable(
+      { PATH: pathEnv },
+      '/$bunfs/root/pi',
+      { execPath: '/Users/me/.local/share/mise/installs/pi/1.8.0/pi/pi', versions: { bun: '1.2.0', node: '22.0.0' } },
+    ),
+    '/Users/me/.local/share/mise/installs/pi/1.8.0/pi/pi',
+  );
+  assert.equal(
+    await piExecutable(
+      { PATH: pathEnv },
+      '/$bunfs/root/pi',
+      { execPath: '/usr/local/bin/pi-1.8.0', versions: { bun: '1.2.0', node: '22.0.0' } },
+    ),
+    '/usr/local/bin/pi-1.8.0',
+  );
+  assert.equal(
+    await piExecutable(
+      { PATH: pathEnv },
+      '/$bunfs/root/pi',
+      { execPath: '/opt/homebrew/bin/bun', versions: { bun: '1.2.0', node: '22.0.0' } },
+    ),
+    fakePi,
+  );
+  assert.equal(
+    await piExecutable(
+      { PATH: '' },
+      '/$bunfs/root/pi',
+      { execPath: '/usr/local/bin/node', versions: { node: '22.22.0' } },
+    ),
+    'pi',
+  );
+});
+test('nodeExecutable and launchCommand resolve Node separately when Pi runs as a Bun-compiled binary', async t => {
+  const dir = await temporary(t);
+  const firstDir = join(dir, 'first');
+  const secondDir = join(dir, 'second');
+  await mkdir(join(firstDir, 'node'), { recursive: true });
+  await mkdir(secondDir, { recursive: true });
+  const fakeNode = join(secondDir, 'node');
+  await writeFile(fakeNode, '#!/bin/sh\nexit 0\n');
+  await chmod(fakeNode, 0o755);
+  const pathEnv = `${firstDir}:${secondDir}`;
+  const bunRuntime = {
+    env: { PATH: pathEnv },
+    execPath: '/Users/me/.local/share/mise/installs/pi/1.8.0/pi/pi',
+    versions: { bun: '1.2.0', node: '22.0.0' },
+  };
+  assert.equal(nodeExecutable({ PI_REX_NODE_BIN: '/custom/node', PATH: pathEnv }, bunRuntime), '/custom/node');
+  assert.equal(
+    nodeExecutable({ PATH: '' }, { execPath: '/usr/bin/node', versions: { node: '22.22.0' } }),
+    '/usr/bin/node',
+  );
+  assert.equal(
+    nodeExecutable({ PATH: '' }, { execPath: '/usr/bin/nodejs', versions: { node: '22.22.0' } }),
+    '/usr/bin/nodejs',
+  );
+  assert.equal(nodeExecutable({ PATH: pathEnv }, bunRuntime), fakeNode);
+  assert.equal(nodeExecutable({ PATH: '' }, bunRuntime), 'node');
+
+  const directRun = {
+    runtime: 'direct-pi',
+    kind: 'agent',
+    name: 'worker',
+    dir: '/tmp/run-1',
+    envSocket: '/tmp/env.sock',
+    piBin: bunRuntime.execPath,
+  };
+  const directCmd = launchCommand(directRun, '/path/runner.mjs', bunRuntime);
+  assert.equal(directCmd[0], fakeNode);
+  assert.match(directCmd[1], /env-launcher\.mjs$/);
+  assert.equal(directCmd[2], '/tmp/env.sock');
+  assert.equal(directCmd[3], '/tmp/run-1');
+  assert.equal(directCmd[4], bunRuntime.execPath);
+
+  const scriptRun = {
+    runtime: 'direct-pi',
+    kind: 'agent',
+    name: 'worker',
+    dir: '/tmp/run-2',
+    envSocket: '/tmp/env.sock',
+    piBin: '/opt/pi/cli.js',
+  };
+  const scriptCmd = launchCommand(scriptRun, '/path/runner.mjs', bunRuntime);
+  assert.equal(scriptCmd[0], fakeNode);
+  assert.equal(scriptCmd[4], fakeNode);
+  assert.equal(scriptCmd[5], '/opt/pi/cli.js');
+
+  const legacyScriptCmd = directPiCommand({ ...scriptRun, envSocket: undefined }, bunRuntime);
+  assert.deepEqual(legacyScriptCmd.slice(0, 4), ['/usr/bin/env', 'PI_REX_RUN_DIR=/tmp/run-2', fakeNode, '/opt/pi/cli.js']);
+
+  const shellRun = { runtime: 'shell-runner', kind: 'shell', dir: '/tmp/run-3', envSocket: '/tmp/env.sock' };
+  assert.deepEqual(
+    launchCommand(shellRun, '/path/runner.mjs', bunRuntime),
+    [fakeNode, '/path/runner.mjs', '/tmp/run-3', '/tmp/env.sock'],
+  );
+  assert.deepEqual(
+    launchCommand({ ...shellRun, envSocket: undefined }, '/path/runner.mjs', bunRuntime),
+    [fakeNode, '/path/runner.mjs', '/tmp/run-3'],
+  );
 });
 test('real shell runner captures stdout/stderr, nonzero exit and bounded result with full log', async t => {
   const root = await temporary(t);
