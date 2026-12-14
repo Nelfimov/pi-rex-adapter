@@ -6,6 +6,9 @@ import { resolve } from 'node:path';
 const [, , socket, dir, file, ...args] = process.argv;
 try {
   const env = await receiveEnvironment(socket);
+  if (typeof process.execve !== 'function') {
+    throw new Error('Node.js >= 22.19 (with process.execve) is required; set PI_REX_NODE_BIN to a compatible Node binary.');
+  }
   env.PI_REX_RUN_DIR = dir;
   let executable = file;
   if (!file.includes('/')) {

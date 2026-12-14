@@ -18,7 +18,7 @@ test('one-shot transfer inherits only allowed variables and preserves the host e
     ALL_PROXY: 'socks5://127.0.0.1:1080', all_proxy: 'socks5://127.0.0.1:1081',
     ANTHROPIC_API_KEY: 'sk-ant', OPENAI_API_KEY: 'sk-openai',
     REX_BLOCK: 'parent', TERM: 'old', PATH: '/bin',
-    PI_CODING_AGENT_DIR: '/pi', PI_REX_BIN: '/rex', PI_REX_RUN_DIR: '/parent', PI_SESSION_ID: 'parent', OTHER_SECRET: 'private',
+    PI_CODING_AGENT_DIR: '/pi', PI_REX_BIN: '/rex', PI_REX_NODE_BIN: '/custom/node', PI_REX_RUN_DIR: '/parent', PI_SESSION_ID: 'parent', OTHER_SECRET: 'private',
   });
   const env = await receiveEnvironment(offer.path, { REX_BLOCK: 'child', TERM: 'new', TERN_PANE: 'pane',
     PATH: '/host', HOME: '/home', OTHER_SECRET: 'host' });
@@ -26,7 +26,7 @@ test('one-shot transfer inherits only allowed variables and preserves the host e
     HTTPS_PROXY: 'secret', https_proxy: 'lower', NO_PROXY: 'localhost,127.0.0.1', no_proxy: '.internal',
     ALL_PROXY: 'socks5://127.0.0.1:1080', all_proxy: 'socks5://127.0.0.1:1081',
     ANTHROPIC_API_KEY: 'sk-ant', OPENAI_API_KEY: 'sk-openai',
-    PATH: '/bin', PI_CODING_AGENT_DIR: '/pi', PI_REX_BIN: '/rex',
+    PATH: '/bin', PI_CODING_AGENT_DIR: '/pi', PI_REX_BIN: '/rex', PI_REX_NODE_BIN: '/custom/node',
     REX_BLOCK: 'child', TERM: 'new', TERN_PANE: 'pane', HOME: '/home', OTHER_SECRET: 'host',
   });
   await assert.rejects(receiveEnvironment(offer.path));
@@ -37,7 +37,7 @@ test('shell transfers inherit only PATH and proxy variables without API keys or 
     PATH: '/custom/bin', HTTP_PROXY: 'http://127.0.0.1:8080', https_proxy: 'http://127.0.0.1:8888',
     NO_PROXY: 'localhost', all_proxy: 'socks5://127.0.0.1:1080',
     ANTHROPIC_API_KEY: 'sk-ant', OPENAI_API_KEY: 'sk-openai',
-    PI_CODING_AGENT_DIR: '/pi', PI_TRUE_COLOR: '1', VISUAL: 'vim',
+    PI_CODING_AGENT_DIR: '/pi', PI_REX_NODE_BIN: '/custom/node', PI_TRUE_COLOR: '1', VISUAL: 'vim',
   }, { kind: 'shell' });
   const env = await receiveEnvironment(offer.path, { HOME: '/home', PATH: '/host/bin' });
   assert.deepEqual(env, {

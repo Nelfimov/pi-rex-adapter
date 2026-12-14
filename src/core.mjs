@@ -1,8 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { access, mkdir, readFile, rename, rm, writeFile, readdir, open } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { access, mkdir, readFile, rename, rm, writeFile, readdir, open, stat } from 'node:fs/promises';
+import { accessSync, constants, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -46,18 +46,62 @@ export async function rexExecutable(env = process.env) {
   throw new Error('Rex CLI not found. Set PI_REX_BIN to its executable path.');
 }
 
+// Pi may run as a Bun-compiled standalone executable where process.argv[1] is a
+// virtual path inside the binary (e.g. /$bunfs/root/pi) and process.execPath is
+// the pi binary itself rather than Node.js.
+function isVirtualBunPath(path) {
+  return typeof path === 'string' && /^(?:\/\$bunfs\/|[a-z]:[\\/]~bun[\\/])/i.test(path);
+}
+function isNodeBinaryPath(path) {
+  if (typeof path !== 'string' || !path) return false;
+  const base = path.replaceAll('\\', '/').split('/').pop();
+  return /^node(?:js|\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(base);
+}
+function isBunBinaryPath(path) {
+  if (typeof path !== 'string' || !path) return false;
+  const base = path.replaceAll('\\', '/').split('/').pop();
+  return /^bun(?:\.exe)?$/i.test(base);
+}
+export function nodeExecutable(
+  env = process.env,
+  { execPath = process.execPath, versions = process.versions } = {},
+) {
+  if (env.PI_REX_NODE_BIN) return env.PI_REX_NODE_BIN;
+  if (!versions?.bun && !versions?.deno && isNodeBinaryPath(execPath)) return execPath;
+  for (const dir of (env.PATH || '').split(':').filter(Boolean)) {
+    const candidate = join(dir, 'node');
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {}
+  }
+  return 'node';
+}
 function isPiEntrypoint(path) {
   if (typeof path !== 'string' || !path) return false;
   const normalized = path.replaceAll('\\', '/');
   const base = normalized.slice(normalized.lastIndexOf('/') + 1).toLowerCase().replace(/\.(?:[cm]?js|cmd|exe)$/, '');
   return base === 'pi' || /(?:^|\/)pi-coding-agent(?:\/|$)/i.test(normalized);
 }
-export async function piExecutable(env = process.env, argv1 = process.argv[1]) {
+export async function piExecutable(
+  env = process.env,
+  argv1 = process.argv[1],
+  { execPath = process.execPath, versions = process.versions } = {},
+) {
   if (env.PI_REX_PI_BIN) return env.PI_REX_PI_BIN;
-  if (isPiEntrypoint(argv1)) return argv1;
+  if (isVirtualBunPath(argv1)) {
+    if (isPiEntrypoint(execPath) || (versions?.bun && execPath && !isBunBinaryPath(execPath))) {
+      return execPath;
+    }
+  } else if (isPiEntrypoint(argv1)) {
+    return argv1;
+  }
   for (const dir of (env.PATH || '').split(':').filter(Boolean)) {
     const candidate = join(dir, 'pi');
-    try { await access(candidate, constants.X_OK); return candidate; } catch {}
+    try {
+      await access(candidate, constants.X_OK);
+      if ((await stat(candidate)).isFile()) return candidate;
+    } catch {}
   }
   return 'pi';
 }
@@ -339,21 +383,24 @@ export function piArgs(run, extension) {
   return args;
 }
 
-export function launchCommand(run, runner) {
+export function launchCommand(run, runner, runtime) {
   if (run.runtime === 'direct-pi') {
-    if (!run.envSocket) return directPiCommand(run);
+    if (!run.envSocket) return directPiCommand(run, runtime);
+    const node = nodeExecutable(runtime?.env, runtime);
     const binary = run.piBin || 'pi';
-    const command = [...(/\.[cm]?js$/.test(binary) ? [process.execPath, binary] : [binary]), ...piArgs(run, fileURLToPath(new URL('./index.mjs', import.meta.url)))];
-    return [process.execPath, fileURLToPath(new URL('./env-launcher.mjs', import.meta.url)), run.envSocket, run.dir, ...command];
+    const command = [...(/\.[cm]?js$/.test(binary) ? [node, binary] : [binary]), ...piArgs(run, fileURLToPath(new URL('./index.mjs', import.meta.url)))];
+    return [node, fileURLToPath(new URL('./env-launcher.mjs', import.meta.url)), run.envSocket, run.dir, ...command];
   }
-  return run.envSocket ? [process.execPath, runner, run.dir, run.envSocket] : [process.execPath, runner, run.dir];
+  const node = nodeExecutable(runtime?.env, runtime);
+  return run.envSocket ? [node, runner, run.dir, run.envSocket] : [node, runner, run.dir];
 }
 
 // Compatibility for callers opening older manifests without an environment socket.
-export function directPiCommand(run) {
+export function directPiCommand(run, runtime) {
   const binary = run.piBin || 'pi';
+  const node = /\.[cm]?js$/.test(binary) ? nodeExecutable(runtime?.env, runtime) : undefined;
   return ['/usr/bin/env', `PI_REX_RUN_DIR=${run.dir}`, ...(run.path ? [`PATH=${run.path}`] : []),
-    ...(/\.[cm]?js$/.test(binary) ? [process.execPath, binary] : [binary]),
+    ...(node ? [node, binary] : [binary]),
     ...piArgs(run, fileURLToPath(new URL('./index.mjs', import.meta.url)))];
 }
 
