@@ -13,7 +13,7 @@
 - **会主动回报的后台任务**：`/bg` 运行长命令，回传退出码和日志摘要，送达后自动收起 pane。
 - **轻量的任务概览**：活跃任务每项一行，完成即移出；历史、日志和控制集中在一个浮层。
 
-保留 Pi 原生交互，尊重用户调整过的布局。没有待监控任务时不常驻监听；配置只有界面语言和每 tab 的 pane 上限。
+保留 Pi 原生交互，尊重用户调整过的布局。没有待监控任务时不常驻监听；可配置界面语言、每 tab 的 pane 上限、子 agent 状态报告和侧聊。
 
 目标环境是 **Pi 1.4+、Node 22.19+**，支持 **Rex** 或 **Tern** 终端：
 - **Rex**：需要支持 `window new/split --json --shell=none --focus=false`、`block inspect --json`、`block call … process`（包含 `last_exit`）和 `events -s … --json`。
@@ -46,6 +46,7 @@ pi -e git:github.com/xiangsam/pi-rex-adapter
 {
   "language": "en",
   "panesPerTab": 2,
+  "subagentNotifications": true,
   "btw": {
     "model": "anthropic/claude-sonnet-4-5",
     "thinking": "low",
@@ -62,6 +63,7 @@ pi -e git:github.com/xiangsam/pi-rex-adapter
 | --- | --- | --- |
 | `language` | `"en"` | 插件界面语言，支持 `"en"` / `"zh"`。覆盖**主 agent 看板**的标题、运行状态、数量提示，以及浮层、操作提示和子会话提示。例如默认显示 `Running`，中文显示“运行中”。 |
 | `panesPerTab` | `2` | 每个 Agents / Jobs tab 容纳的本扩展 pane 上限，取正整数。`1` 表示每任务单独开 tab，`3` 表示第三个任务仍在同一 tab，第四个进入下一页。 |
+| `subagentNotifications` | `true` | 设为 `false` 时，新子 agent 不发送 Pi 状态报告，Rex 状态指示也会消失；不影响主会话、BTW、后台任务和结果回传。 |
 | `btw` | 继承主会话 | 可选的侧聊覆盖项：支持 `model`、`thinking`、`tools`（逗号分隔字符串或数组）与 `mcp`（布尔值）。项目级 `btw` 按字段覆盖全局配置。 |
 
 例如只想切换中文，在项目的 `.pi/rex.json` 中写 `{"language":"zh"}` 即可，pane 上限继续沿用全局值或默认值。

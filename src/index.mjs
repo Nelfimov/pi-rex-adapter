@@ -390,7 +390,7 @@ export default function adapter(pi, dependencies = {}) {
       try {
         signal.throwIfAborted();
         let currentOffer;
-        currentOffer = await offerEnv(process.env, { kind, onClose: () => { if (currentOffer) offers.delete(currentOffer); } });
+        currentOffer = await offerEnv(kind === 'agent' && !config.subagentNotifications ? { ...process.env, PI_PROGRAM_STATUS: '0' } : process.env, { kind, onClose: () => { if (currentOffer) offers.delete(currentOffer); } });
         offer = currentOffer;
         if (offer) offers.add(offer);
         run.envSocket = offer?.path;

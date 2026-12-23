@@ -9,6 +9,7 @@ import { dialogComponent } from '../src/dialog.mjs';
 import { prepareRun, atomicJson } from '../src/core.mjs';
 import { registerChild } from '../src/child.mjs';
 import adapter from '../src/index.mjs';
+import { receiveEnvironment } from '../src/environment.mjs';
 
 async function temp(t) {
   const dir = await mkdtemp(join(tmpdir(), 'rex-config-'));
@@ -38,7 +39,7 @@ test('project overrides only its fields and respects a custom Pi agent directory
   await mkdir(global); await writeFile(join(global, 'rex.json'), JSON.stringify({ language: 'zh', panesPerTab: 4 }));
   await settings(dir, { panesPerTab: 1 });
   const loaded = await loadConfig(dir, { env: { PI_CODING_AGENT_DIR: '~/custom-agent' }, home: dir });
-  assert.deepEqual(loaded, { config: { language: 'zh', panesPerTab: 1 }, errors: [] });
+  assert.deepEqual(loaded, { config: { language: 'zh', panesPerTab: 1, subagentNotifications: true }, errors: [] });
 });
 
 test('bad fields retain valid inherited values and malformed JSON is reported without crashing', async t => {
@@ -48,7 +49,7 @@ test('bad fields retain valid inherited values and malformed JSON is reported wi
   for (const panesPerTab of [0, -1, 1.5, '3', null, Number.MAX_SAFE_INTEGER + 1]) {
     await settings(dir, { language: 'xx', panesPerTab, extra: true });
     const loaded = await loadConfig(dir, { env: {}, home: dir });
-    assert.deepEqual(loaded.config, { language: 'zh', panesPerTab: 3 });
+    assert.deepEqual(loaded.config, { language: 'zh', panesPerTab: 3, subagentNotifications: true });
     assert.equal(loaded.errors.length, 3);
     assert.ok(loaded.errors.every(error => error.includes(join(dir, '.pi', 'rex.json'))));
   }
@@ -56,20 +57,21 @@ test('bad fields retain valid inherited values and malformed JSON is reported wi
     await writeFile(join(dir, '.pi', 'rex.json'), content);
     const loaded = await loadConfig(dir, { env: {}, home: dir });
     assert.equal(loaded.errors.length, 1);
-    assert.deepEqual(loaded.config, { language: 'zh', panesPerTab: 3 });
+    assert.deepEqual(loaded.config, { language: 'zh', panesPerTab: 3, subagentNotifications: true });
   }
 });
 
 function harness(dir, t) {
   const events = {}, commands = {}, tools = {}, widgets = [], statuses = [], entries = [];
   const blocks = new Map([['parent', 'main']]);
-  const layouts = []; let serial = 0;
+  const layouts = [], environments = []; let serial = 0;
   const client = {
     inspect: async r => { assert.ok(blocks.has(r.block)); return { window: blocks.get(r.block) }; },
     open: async run => {
       const block = `b-${++serial}`;
       run.window = run.layout.window || `w-${serial}`; run.layout.window = run.window;
-      blocks.set(block, run.window); layouts.push({ ...run.layout }); return block;
+      blocks.set(block, run.window); layouts.push({ ...run.layout });
+      environments.push(await receiveEnvironment(run.envSocket, {})); return block;
     },
   };
   const ctx = { cwd: dir, hasUI: true, isIdle: () => false,
@@ -80,9 +82,28 @@ function harness(dir, t) {
     appendEntry: (customType, data) => entries.push({ type: 'custom', customType, data }), getThinkingLevel: () => 'off',
   }, { rex: client });
   t.after(() => events.session_shutdown());
-  return { ctx, events, tools, commands, widgets, statuses, layouts, blocks,
+  return { ctx, events, tools, commands, widgets, statuses, layouts, blocks, environments,
     launch: (kind, task) => tools[kind].execute('call', kind === 'bg_run' ? { command: task } : { task }, undefined, undefined, ctx) };
 }
+
+test('subagent notification setting affects only newly launched agents', async t => {
+  const dir = await temp(t); envFor(t, dir);
+  const h = harness(dir, t);
+  await settings(dir, { subagentNotifications: false });
+  await h.events.session_start({}, h.ctx);
+  for (const kind of ['subagent', 'btw', 'bg_run']) assert.equal((await h.launch(kind, 'task')).isError, undefined);
+  assert.equal(h.environments[0].PI_PROGRAM_STATUS, '0');
+  assert.equal(h.environments[1].PI_PROGRAM_STATUS, process.env.PI_PROGRAM_STATUS);
+  assert.equal(h.environments[2].PI_PROGRAM_STATUS, undefined);
+  await settings(dir, { subagentNotifications: true });
+  await h.events.session_start({}, h.ctx);
+  assert.equal((await h.launch('subagent', 'another')).isError, undefined);
+  assert.equal(h.environments[3].PI_PROGRAM_STATUS, process.env.PI_PROGRAM_STATUS);
+  await settings(dir, { subagentNotifications: 'no' });
+  const invalid = await loadConfig(dir, { env: {}, home: dir });
+  assert.equal(invalid.config.subagentNotifications, true);
+  assert.match(invalid.errors.join(), /subagentNotifications must be a boolean/);
+});
 
 test('configured cap applies to agent and shell tabs, reload respects existing panes, BTW stays beside parent', async t => {
   const dir = await temp(t); envFor(t, dir); await settings(dir, { panesPerTab: 3 });
@@ -172,7 +193,7 @@ test('btw config merges global and project fields, validates bad values, and app
   await settings(dir, { btw: { tools: ['read', 'bash'], thinking: 'medium' } });
   const loaded = await loadConfig(dir, { env: { PI_CODING_AGENT_DIR: globalDir }, home: dir });
   assert.deepEqual(loaded, {
-    config: { language: 'en', panesPerTab: 2, btw: { model: 'anthropic/sonnet', thinking: 'medium', tools: 'read,bash', mcp: false } },
+    config: { language: 'en', panesPerTab: 2, subagentNotifications: true, btw: { model: 'anthropic/sonnet', thinking: 'medium', tools: 'read,bash', mcp: false } },
     errors: [],
   });
   await settings(dir, { btw: { thinking: 'bogus', mcp: 'no', tools: [], unknown: 1 } });

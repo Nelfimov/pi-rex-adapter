@@ -13,7 +13,7 @@ Send a code review to another Pi agent. Explore a side question beside your main
 - **Background jobs that report back.** `/bg` runs long shell commands, delivers their exit code and output, and closes the pane after delivery.
 - **A compact view of active work.** One line per task. Finished tasks leave the overview; history, logs, and controls stay available in a single overlay.
 
-Built to stay out of the way: native Pi tools remain available, user-adjusted layouts are respected, and monitoring stops when no tasks need it. Configuration is just two settings: UI language and panes per tab.
+Built to stay out of the way: native Pi tools remain available, user-adjusted layouts are respected, and monitoring stops when no tasks need it. Configure UI language, panes per tab, subagent status reporting, and side conversations as needed.
 
 ## Installation
 
@@ -75,6 +75,7 @@ All settings are optional:
 {
   "language": "en",
   "panesPerTab": 2,
+  "subagentNotifications": true,
   "btw": {
     "model": "anthropic/claude-sonnet-4-5",
     "thinking": "low",
@@ -91,6 +92,7 @@ All settings are optional:
 | --- | --- | --- |
 | `language` | `"en"` | `"en"` or `"zh"`. Covers the **main agent's overview**, including titles, task states and counts, plus overlays, action feedback and child-session notices. |
 | `panesPerTab` | `2` | A positive integer limiting adapter-managed panes in each Agents or Jobs tab. Set `1` for a separate tab per task, or `3` to keep the first three tasks together and open a new page for the fourth. |
+| `subagentNotifications` | `true` | Set `false` to disable Pi program status reports for new subagents, including native Rex status indicators. Parent, BTW, shell jobs, and result delivery are unaffected. |
 | `btw` | inherit parent | Optional overrides for side conversations (`model`, `thinking`, `tools` as comma string or array, and `mcp` boolean). Project `btw` fields merge over global `btw` fields. |
 
 For example, `{"language":"zh"}` in the project file changes only the UI language. The pane limit still comes from the global configuration or its default.

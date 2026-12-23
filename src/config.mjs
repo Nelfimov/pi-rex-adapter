@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export const DEFAULT_CONFIG = Object.freeze({ language: 'en', panesPerTab: 2 });
+export const DEFAULT_CONFIG = Object.freeze({ language: 'en', panesPerTab: 2, subagentNotifications: true });
 const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 function parseTools(value) {
@@ -53,8 +53,9 @@ export async function loadConfig(cwd, { env = process.env, home = homedir() } = 
       for (const [key, item] of Object.entries(value)) {
         if (key === 'language' && ['en', 'zh'].includes(item)) config.language = item;
         else if (key === 'panesPerTab' && Number.isSafeInteger(item) && item >= 1) config.panesPerTab = item;
+        else if (key === 'subagentNotifications' && typeof item === 'boolean') config.subagentNotifications = item;
         else if (key === 'btw') applyBtw(file, item, config, errors);
-        else errors.push(`${file}: ${key === 'language' ? 'language must be "en" or "zh"' : key === 'panesPerTab' ? 'panesPerTab must be a positive integer' : `Unknown setting: ${key}`}`);
+        else errors.push(`${file}: ${key === 'language' ? 'language must be "en" or "zh"' : key === 'panesPerTab' ? 'panesPerTab must be a positive integer' : key === 'subagentNotifications' ? 'subagentNotifications must be a boolean' : `Unknown setting: ${key}`}`);
       }
     } catch (error) { if (error.code !== 'ENOENT') errors.push(`${file}: ${error.message}`); }
   }
