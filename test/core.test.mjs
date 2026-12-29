@@ -633,3 +633,60 @@ test('adapter activates and launches in Rex preview.27+ when only REX_BLOCK is s
   assert.equal(opened.rexSession, 'session:resolved-27');
   assert.equal(opened.anchor, 'block:parent-27');
 });
+
+test('float placement creates the block as a layer in the parent window, minimized', async () => {
+  const calls = [];
+  const rex = new Rex('rex', async (_file, argv) => { calls.push(argv); return calls.length === 1 ? '{"layer_id":"layer:1","block_ids":["new"],"revision":1}' : '{"revision":2}'; });
+  const manifest = { id: 'run-1', kind: 'agent', rexSession: 'session', cwd: '/tmp/work', name: 'Agent', dir: '/tmp/run',
+    layout: { mode: 'float', window: 'window:1' }, anchor: 'parent' };
+  assert.equal(await rex.open(manifest, '/path/runner.mjs'), 'new');
+  assert.deepEqual(calls[0].slice(0, 3), ['api', 'call', 'session.new_layer']);
+  const request = JSON.parse(calls[0][3]);
+  assert.equal(request.session_id, 'session');
+  assert.equal(request.window_id, 'window:1');
+  assert.equal(request.focus, true);
+  assert.equal(request.idempotency_key, 'run-1');
+  const block = request.layout.block;
+  assert.equal(block.flavor, 'com.superlogical.terminal.shell');
+  assert.equal(block.label, 'Agent');
+  assert.equal(block.options.shell, 'none');
+  assert.equal(block.options.cwd, '/tmp/work');
+  assert.deepEqual(block.options.exit, { on_completion: false });
+  assert.deepEqual(block.options.command.slice(1), ['/path/runner.mjs', '/tmp/run']);
+  assert.deepEqual(calls[1].slice(0, 3), ['api', 'call', 'session.set_layer_state']);
+  assert.deepEqual(JSON.parse(calls[1][3]), { session_id: 'session', layer_id: 'layer:1', state: 'minimized' });
+  assert.equal(manifest.layer, 'layer:1');
+  assert.equal(manifest.block, 'new');
+  assert.equal(manifest.window, 'window:1');
+});
+
+test('user-launched float stays visible without a minimize call', async () => {
+  const calls = [];
+  const rex = new Rex('rex', async (_file, argv) => { calls.push(argv); return '{"layer_id":"layer:1","block_ids":["new"],"revision":1}'; });
+  const manifest = { id: 'run-1', kind: 'agent', rexSession: 'session', cwd: '/tmp/work', name: 'Agent', dir: '/tmp/run',
+    minimize: false, layout: { mode: 'float', window: 'window:1' }, anchor: 'parent' };
+  assert.equal(await rex.open(manifest, '/path/runner.mjs'), 'new');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(0, 3), ['api', 'call', 'session.new_layer']);
+  assert.equal(manifest.layer, 'layer:1');
+});
+
+test('shell floats stay unfocused while interactive floats open focused', async () => {
+  const calls = [];
+  const rex = new Rex('rex', async (_file, argv) => { calls.push(argv); return '{"layer_id":"layer:1","block_ids":["new"],"revision":1}'; });
+  const base = { id: 'run-1', rexSession: 'session', cwd: '/tmp/work', name: 'T', dir: '/tmp/run',
+    layout: { mode: 'float', window: 'window:1' }, anchor: 'parent' };
+  await rex.open({ ...base, kind: 'shell', minimize: false }, '/r.mjs');
+  await rex.open({ ...base, id: 'run-2', kind: 'btw' }, '/r.mjs');
+  assert.equal(JSON.parse(calls[0][3]).focus, false);
+  assert.equal(JSON.parse(calls[1][3]).focus, true);
+});
+
+test('focus restores a minimized float layer before focusing its block', async () => {
+  const calls = [];
+  const rex = new Rex('rex', async (_file, argv) => { calls.push(argv); return '{}'; });
+  await rex.control({ block: 'b1', rexSession: 'session', layout: { mode: 'float' }, layer: 'layer:1' }, 'focus');
+  assert.deepEqual(calls[0].slice(0, 3), ['api', 'call', 'session.set_layer_state']);
+  assert.deepEqual(JSON.parse(calls[0][3]), { session_id: 'session', layer_id: 'layer:1', state: 'normal' });
+  assert.deepEqual(calls[1], ['focus', '-s', 'session', 'b1']);
+});

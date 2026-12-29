@@ -70,13 +70,18 @@ export async function existingBtw(root, client, options) {
   }
 }
 
-export async function choosePlacement(root, client, run, signal, panesPerTab = DEFAULT_CONFIG.panesPerTab) {
+export async function choosePlacement(root, client, run, signal, panesPerTab = DEFAULT_CONFIG.panesPerTab, floatAgents = false) {
   signal?.throwIfAborted();
+  const role = run.kind === 'agent' ? 'agents' : run.kind === 'shell' ? 'jobs' : 'btw';
+  // Floating layers exist only in Rex; other backends keep the tab/split layout.
+  if (floatAgents && run.backend === 'rex') {
+    const parent = await client.inspect({ rexSession: run.rexSession, block: run.anchor }, signal);
+    return { role, mode: 'float', window: parent.window };
+  }
   if (run.kind === 'btw') {
     const parent = await client.inspect({ rexSession: run.rexSession, block: run.anchor }, signal);
     return { role: 'btw', mode: 'split', anchor: run.anchor, direction: 'right', window: parent.window };
   }
-  const role = run.kind === 'agent' ? 'agents' : 'jobs';
   const members = (await listRuns(root)).filter(r => r.id !== run.id && r.layout?.role === role && r.rexSession === run.rexSession);
   const groups = new Map();
   const occupancy = new Map();

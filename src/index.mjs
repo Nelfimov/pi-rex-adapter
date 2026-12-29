@@ -369,6 +369,8 @@ export default function adapter(pi, dependencies = {}) {
       const options = {
         owner: ctx.sessionManager.getSessionId(), kind, name, task, cwd: resolve(ctx.cwd, params.cwd || '.'),
         runtime: kind === 'shell' ? 'shell-runner' : 'direct-pi',
+        // User commands pass minimize:false so their float stays visible.
+        minimize: params.minimize !== false,
         backend: host.backend, rexSession: parent.session, anchor: parent.block,
         ...(kind === 'shell' ? {} : { piBin: await piExecutable() }),
         model: params.model || btwConfig?.model || (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
@@ -377,7 +379,7 @@ export default function adapter(pi, dependencies = {}) {
         ...(btwConfig?.mcp === false ? { noMcp: true } : {}),
         configCwd: ctx.cwd,
       };
-      options.layout = await choosePlacement(launchRoot, client, options, signal, config.panesPerTab);
+      options.layout = await choosePlacement(launchRoot, client, options, signal, config.panesPerTab, config.floatAgents);
       signal.throwIfAborted();
       const fork = kind === 'btw' && params.fork !== false
         ? { branch: ctx.sessionManager.getBranch(), parentSession: ctx.sessionManager.getSessionFile?.() }
@@ -675,10 +677,10 @@ export default function adapter(pi, dependencies = {}) {
       const trimmed = String(args || '').trim();
       const fresh = /^--new(?:\s+|$)/.test(trimmed);
       const task = fresh ? trimmed.replace(/^--new(?:\s+|$)/, '').trim() : trimmed;
-      return launch('btw', { task, fresh }, ctx);
+      return launch('btw', { task, fresh, minimize: false }, ctx);
     });
-    command('bg', 'Run a shell command in a background Rex block; report completion automatically', (task, ctx) => launch('shell', { task }, ctx));
-    command('rex-agent', 'Delegate a task to a Pi process in a background Rex tab', (task, ctx) => launch('agent', { task }, ctx));
+    command('bg', 'Run a shell command in a background Rex block; report completion automatically', (task, ctx) => launch('shell', { task, minimize: false }, ctx));
+    command('rex-agent', 'Delegate a task to a Pi process in a background Rex tab', (task, ctx) => launch('agent', { task, minimize: false }, ctx));
     const fields = { task: string, name: string, cwd: string, model: string, fork: { type: 'boolean' } };
     const btwFields = {
       ...fields,

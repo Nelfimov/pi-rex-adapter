@@ -351,3 +351,17 @@ test('/btw --new closes existing idle BTW, cleans up its fork, preserves complet
   assert.equal(second.forkedLeafId, 'a1');
   assert.ok((await readdir(second.dir)).includes('session.jsonl'));
 });
+
+test('float placement puts every launch kind in the parent window', async t => {
+  const root = await temp(t), client = fakeRex();
+  const base = { owner: 'owner-123456', kind: 'agent', name: 'a', task: 'task', cwd: root, rexSession: 'rex', anchor: 'parent', backend: 'rex' };
+  const agent = { ...base };
+  agent.layout = await choosePlacement(root, client, agent, undefined, 2, true);
+  assert.deepEqual(agent.layout, { role: 'agents', mode: 'float', window: 'main' });
+  const job = { ...base, kind: 'shell', name: 'b' };
+  job.layout = await choosePlacement(root, client, job, undefined, 2, true);
+  assert.deepEqual(job.layout, { role: 'jobs', mode: 'float', window: 'main' });
+  const side = { ...base, kind: 'btw', name: 'c' };
+  side.layout = await choosePlacement(root, client, side, undefined, 2, true);
+  assert.deepEqual(side.layout, { role: 'btw', mode: 'float', window: 'main' });
+});

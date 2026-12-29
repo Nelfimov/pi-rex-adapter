@@ -149,15 +149,35 @@ export class Rex {
   async open(manifest, runner, signal) {
     signal?.throwIfAborted();
     const layout = manifest.layout;
-    const split = layout?.mode === 'split' || (!layout && manifest.kind === 'btw');
-    const args = split
-      ? ['split', '-b', layout?.anchor || manifest.anchor, `--split=${layout?.direction || 'right'}`, '--ratio=50']
-      : layout ? ['window', 'new', layout.title] : ['run'];
-    args.push('-s', manifest.rexSession, '-c', manifest.cwd);
-    if (split || !layout) args.push('--label', manifest.name);
-    args.push('--focus=false', '--keep-open', '--shell=none', '--json', '--',
-      ...launchCommand(manifest, runner));
-    const result = await this.json(args, signal);
+    let result;
+    if (layout?.mode === 'float') {
+      // exit.on_completion is the floating-layer equivalent of --keep-open.
+      result = await this.json(['api', 'call', 'session.new_layer', JSON.stringify({
+        session_id: manifest.rexSession, window_id: layout.window,
+        // Interactive launches (agents, BTW) open focused; background jobs do not.
+        bounds: [0.1, 0.1, 0.8, 0.8], focus: manifest.kind !== 'shell', idempotency_key: manifest.id,
+        layout: { block: { flavor: 'com.superlogical.terminal.shell', label: manifest.name,
+          options: { shell: 'none', cwd: manifest.cwd, exit: { on_completion: false },
+            command: launchCommand(manifest, runner) } } },
+      })], signal);
+      manifest.layer = result.layer_id;
+      // Agent-launched tasks start minimized; user-launched ones stay visible.
+      if (manifest.minimize !== false) {
+        await this.json(['api', 'call', 'session.set_layer_state', JSON.stringify({
+          session_id: manifest.rexSession, layer_id: result.layer_id, state: 'minimized',
+        })], signal);
+      }
+    } else {
+      const split = layout?.mode === 'split' || (!layout && manifest.kind === 'btw');
+      const args = split
+        ? ['split', '-b', layout?.anchor || manifest.anchor, `--split=${layout?.direction || 'right'}`, '--ratio=50']
+        : layout ? ['window', 'new', layout.title] : ['run'];
+      args.push('-s', manifest.rexSession, '-c', manifest.cwd);
+      if (split || !layout) args.push('--label', manifest.name);
+      args.push('--focus=false', '--keep-open', '--shell=none', '--json', '--',
+        ...launchCommand(manifest, runner));
+      result = await this.json(args, signal);
+    }
     if (!Array.isArray(result.block_ids) || typeof result.block_ids[0] !== 'string') {
       throw new Error('Rex returned no block ID; inspect Rex before retrying.');
     }
@@ -217,7 +237,15 @@ export class Rex {
     const binary = await this.executable();
     const tail = ['-s', manifest.rexSession];
     if (action === 'close') return this.run(binary, ['block', 'close', ...tail, manifest.block], signal);
-    if (action === 'focus') return this.run(binary, ['focus', ...tail, manifest.block], signal);
+    if (action === 'focus') {
+      if (manifest.layout?.mode === 'float' && manifest.layer) {
+        // Restore the minimized layer before focusing the block inside it.
+        await this.json(['api', 'call', 'session.set_layer_state', JSON.stringify({
+          session_id: manifest.rexSession, layer_id: manifest.layer, state: 'normal',
+        })], signal);
+      }
+      return this.run(binary, ['focus', ...tail, manifest.block], signal);
+    }
     if (action === 'interrupt') return this.run(binary, ['send-key', ...tail, '-b', manifest.block, 'escape'], signal);
     throw new Error(`Unknown action: ${action}`);
   }

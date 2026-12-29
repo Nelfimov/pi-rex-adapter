@@ -39,7 +39,7 @@ test('project overrides only its fields and respects a custom Pi agent directory
   await mkdir(global); await writeFile(join(global, 'rex.json'), JSON.stringify({ language: 'zh', panesPerTab: 4 }));
   await settings(dir, { panesPerTab: 1 });
   const loaded = await loadConfig(dir, { env: { PI_CODING_AGENT_DIR: '~/custom-agent' }, home: dir });
-  assert.deepEqual(loaded, { config: { language: 'zh', panesPerTab: 1, subagentNotifications: true }, errors: [] });
+  assert.deepEqual(loaded, { config: { language: 'zh', panesPerTab: 1, subagentNotifications: true, floatAgents: false }, errors: [] });
 });
 
 test('bad fields retain valid inherited values and malformed JSON is reported without crashing', async t => {
@@ -49,7 +49,7 @@ test('bad fields retain valid inherited values and malformed JSON is reported wi
   for (const panesPerTab of [0, -1, 1.5, '3', null, Number.MAX_SAFE_INTEGER + 1]) {
     await settings(dir, { language: 'xx', panesPerTab, extra: true });
     const loaded = await loadConfig(dir, { env: {}, home: dir });
-    assert.deepEqual(loaded.config, { language: 'zh', panesPerTab: 3, subagentNotifications: true });
+    assert.deepEqual(loaded.config, { language: 'zh', panesPerTab: 3, subagentNotifications: true, floatAgents: false });
     assert.equal(loaded.errors.length, 3);
     assert.ok(loaded.errors.every(error => error.includes(join(dir, '.pi', 'rex.json'))));
   }
@@ -57,7 +57,7 @@ test('bad fields retain valid inherited values and malformed JSON is reported wi
     await writeFile(join(dir, '.pi', 'rex.json'), content);
     const loaded = await loadConfig(dir, { env: {}, home: dir });
     assert.equal(loaded.errors.length, 1);
-    assert.deepEqual(loaded.config, { language: 'zh', panesPerTab: 3, subagentNotifications: true });
+    assert.deepEqual(loaded.config, { language: 'zh', panesPerTab: 3, subagentNotifications: true, floatAgents: false });
   }
 });
 
@@ -193,7 +193,7 @@ test('btw config merges global and project fields, validates bad values, and app
   await settings(dir, { btw: { tools: ['read', 'bash'], thinking: 'medium' } });
   const loaded = await loadConfig(dir, { env: { PI_CODING_AGENT_DIR: globalDir }, home: dir });
   assert.deepEqual(loaded, {
-    config: { language: 'en', panesPerTab: 2, subagentNotifications: true, btw: { model: 'anthropic/sonnet', thinking: 'medium', tools: 'read,bash', mcp: false } },
+    config: { language: 'en', panesPerTab: 2, subagentNotifications: true, floatAgents: false, btw: { model: 'anthropic/sonnet', thinking: 'medium', tools: 'read,bash', mcp: false } },
     errors: [],
   });
   await settings(dir, { btw: { thinking: 'bogus', mcp: 'no', tools: [], unknown: 1 } });
@@ -220,4 +220,16 @@ test('btw config merges global and project fields, validates bad values, and app
   assert.equal(run.tools, 'read,bash');
   assert.equal(run.noMcp, true);
   assert.equal(run.sessionForked, true);
+});
+
+test('floatAgents accepts a boolean and rejects other values', async t => {
+  const dir = await temp(t);
+  await settings(dir, { floatAgents: true });
+  const loaded = await loadConfig(dir, { env: {}, home: dir });
+  assert.equal(loaded.config.floatAgents, true);
+  assert.deepEqual(loaded.errors, []);
+  await settings(dir, { floatAgents: 'yes' });
+  const bad = await loadConfig(dir, { env: {}, home: dir });
+  assert.equal(bad.config.floatAgents, DEFAULT_CONFIG.floatAgents);
+  assert.match(bad.errors.join('\n'), /floatAgents must be a boolean/);
 });

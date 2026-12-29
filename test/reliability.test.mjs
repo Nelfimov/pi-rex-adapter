@@ -28,8 +28,15 @@ async function fixture(t, rex = {}, activeTools) {
     sendMessage: m => { messages.push(m); entries.push({ type: 'custom_message', ...m }); },
   };
   if (activeTools) pi.getActiveTools = () => activeTools;
+  // Pin config so tests never inherit the developer's ~/.pi/agent/rex.json.
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
   adapter(pi, { rex });
-  t.after(async () => { events.session_shutdown(); await delay(20); await rm(dir, { recursive: true, force: true }); });
+  t.after(async () => {
+    events.session_shutdown(); await delay(20); await rm(dir, { recursive: true, force: true });
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  });
   const call = (name, params, signal) => tools[name].execute('call', params, signal, undefined, ctx);
   const boundary = () => events.turn_end({ entries: [], context: { canContinue: true }, outcome: 'completed' }, ctx);
   return { dir, root, events, tools, commands, entries, updates, messages, ctx, call, boundary };
@@ -194,6 +201,15 @@ test('already cancelled or lock-queued launch never opens a block', async t => {
   assert.deepEqual(await listRuns(h.root), []);
 });
 
+test('agent-launched tasks minimize their float, user commands keep it visible', async t => {
+  inRex(t); const launched = [];
+  const h = await fixture(t, { inspect: async () => ({ window: 'w1' }), open: async run => { launched.push({ kind: run.kind, minimize: run.minimize }); return 'new'; } });
+  await h.events.session_start({}, h.ctx);
+  await h.call('subagent', { task: 'agent task' });
+  await h.commands['rex-agent'].handler('user task', h.ctx);
+  assert.deepEqual(launched, [{ kind: 'agent', minimize: true }, { kind: 'agent', minimize: false }]);
+});
+
 test('cancellation after dispatch preserves uncertain creation and never retries', async t => {
   inRex(t); let opens = 0; const controller = new AbortController();
   const h = await fixture(t, { open: async (_run, _runner, signal) => {
@@ -297,7 +313,7 @@ test('BTW async rejection is not acknowledged, retries on reload, and persisted 
 
 test('unknown task exposes recovery instead of impossible controls; only explicit confirmation retires it', async t => {
   inRex(t); let opens = 0;
-  const h = await fixture(t, { open: async run => { opens++; run.window = 'new'; return 'new-block'; } });
+  const h = await fixture(t, { inspect: async () => ({ window: 'w1' }), open: async run => { opens++; run.window = 'new'; return 'new-block'; } });
   const run = await prepareRun(h.root, { kind: 'agent', name: 'unknown', task: 'review', rexSession: 'rex',
     layout: { role: 'agents', page: 1 }, status: 'uncertain' }, '');
   await h.events.session_start({}, h.ctx);
