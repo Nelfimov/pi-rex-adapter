@@ -210,6 +210,17 @@ test('agent-launched tasks minimize their float, user commands keep it visible',
   assert.deepEqual(launched, [{ kind: 'agent', minimize: true }, { kind: 'agent', minimize: false }]);
 });
 
+test('an empty session dir anchors artifacts to the system tmp dir', async t => {
+  inRex(t); let dir;
+  const h = await fixture(t, { open: async run => { dir = run.dir; return 'new'; } });
+  h.ctx.sessionManager.getSessionDir = () => '';
+  await h.events.session_start({}, h.ctx);
+  await h.call('bg_run', { command: 'true' });
+  const expected = join(tmpdir(), 'rex-adapter', 'parent') + '/';
+  assert.ok(dir.startsWith(expected), `run dir ${dir} is not under ${expected}`);
+  t.after(() => rm(join(tmpdir(), 'rex-adapter', 'parent'), { recursive: true, force: true }));
+});
+
 test('cancellation after dispatch preserves uncertain creation and never retries', async t => {
   inRex(t); let opens = 0; const controller = new AbortController();
   const h = await fixture(t, { open: async (_run, _runner, signal) => {

@@ -1,6 +1,7 @@
 import { watch } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Rex, rexExecutable, piExecutable, detectHost, atomicJson, readJson, listRuns, prepareRun,
   contextSnapshot, cleanupForkSession, tailFile, runStatus, runStates } from './core.mjs';
@@ -316,7 +317,8 @@ export default function adapter(pi, dependencies = {}) {
     const epoch = generation;
     const preference = ctx.sessionManager.getEntries().filter(e => e.type === 'custom' && e.customType === 'rex_overview').at(-1);
     overviewEnabled = preference?.data?.enabled !== false;
-    root = join(ctx.sessionManager.getSessionDir(), 'rex-adapter', ctx.sessionManager.getSessionId());
+    // In-memory sessions report an empty session dir; keep their artifacts out of the project.
+    root = join(ctx.sessionManager.getSessionDir() || tmpdir(), 'rex-adapter', ctx.sessionManager.getSessionId());
     // One recovery discovery; no directory, watcher or timer for an unused session.
     const runs = await listRuns(root);
     if (epoch !== generation) return;
